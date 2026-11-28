@@ -1,0 +1,163 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Xml.Linq;
+
+namespace HisNursing
+{
+    internal static class Tests
+    {
+        private static int assertions;
+        [STAThread]
+        internal static int Main(string[] args)
+        {
+            try
+            {
+                if (args.SequenceEqual(new[] { "--gui-smoke" })) return GuiSmoke();
+                if (args.SequenceEqual(new[] { "--his-probe" }))
+                {
+                    Console.WriteLine(System.Threading.Tasks.Task.Run((Func<string>)HisReader.Connection).GetAwaiter().GetResult());
+                    return 0;
+                }
+                ParseNotes();
+                ClassifyNotes();
+                WriteWorkbook();
+                Console.WriteLine("PASS {0} assertions", assertions);
+                return 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+        }
+
+        private static int GuiSmoke()
+        {
+            var app = new System.Windows.Application();
+            var window = new MainWindow();
+            var deadline = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            deadline.Tick += delegate { deadline.Stop(); app.Shutdown(2); };
+            window.ContentRendered += delegate
+            {
+                deadline.Stop();
+                Console.WriteLine("PASS WPF window ContentRendered");
+                app.Shutdown(0);
+            };
+            deadline.Start();
+            return app.Run(window);
+        }
+
+        private static void ParseNotes()
+        {
+            var note = NoteParser.Parse(new[] { "작성일: 2026-11-02", "작성시간: 6:59:30", "작성자: 가상간호사", "소속: 예시병동",
+                "간호진단: 낙상 위험", "  GCS 4/T/4\r\n 원문  ", "Foley catheter 제거함." });
+            Assert(note != null && note.Stamp == new DateTime(2026, 11, 2, 6, 59, 30), "separate date and time");
+            Assert(note.Author == "가상간호사" && note.Unit == "예시병동", "author and unit");
+            Assert(note.Body == "간호진단: 낙상 위험\n  GCS 4/T/4\r\n 원문  \nFoley catheter 제거함.", "preserve field content and whitespace");
+            Assert(note.Regular, "fall-risk marker");
+            Assert(NoteParser.Parse(new[] { "2026.11.2. 22:30", "작성자", "부서", "PCA 유지 중" }) != null, "combined date and time");
+            Assert(NoteParser.Parse(new[] { "2026-02-30 22:30", "가상", "가상병동", "기타" }) == null, "invalid calendar date");
+            Assert(NoteParser.Parse(new[] { "2026-02-20 25:00", "가상", "가상병동", "기타" }) == null, "invalid time");
+            Assert(NoteParser.Parse(new[] { "2026-02-20 05:00", "", "가상병동", "기타" }) == null, "missing author");
+            Assert(Classifier.Shift(new DateTime(2026, 1, 2, 0, 0, 0)) == 0, "midnight retains date and stays Night");
+            Assert(Classifier.Shift(new DateTime(2026, 1, 2, 6, 59, 59)) == 0, "end of Night");
+            Assert(Classifier.Shift(new DateTime(2026, 1, 2, 7, 0, 0)) == 1, "Day begins 07:00");
+            Assert(Classifier.Shift(new DateTime(2026, 1, 2, 15, 0, 0)) == 2, "Evening begins 15:00");
+            Assert(Classifier.Shift(new DateTime(2026, 1, 2, 22, 30, 0)) == 0, "Night begins 22:30");
+        }
+
+        private static void ClassifyNotes()
+        {
+            string[] examples = { "신체보호대 손목 적용 중임.", "IV PCA 적용하지 않음.", "Pupil 3/3 mm, GCS 4/T/4.",
+                "Ventilator FiO2 0.4, PEEP 5.", "Foley catheter 제거함.", "JP drain 유지 중.",
+                "간호진단: 조직관류저하: 신장\nCRRT 예정", "E-tube ID 7.5, cuff pressure 22.",
+                "피부손상위험", "PICC 삽입함.", "약물 투여 및 교육함." };
+            for (int i = 0; i < examples.Length; i++)
+                Assert(Classifier.Classify(examples[i]).All(c => c.Category == i), "primary category " + (i + 1));
+            Assert(Classifier.Classify("PCA 적용하지 않음").Single().State == "부정 표현", "negation");
+            Assert(Classifier.Classify("Foley catheter 제거함").Single().State == "제거 표현", "removal");
+            Assert(Classifier.Classify("JP drain 유지 중").Single().State == "유지 표현", "maintenance");
+            Assert(Classifier.Classify("PCA 적용 예정").Single().State == "예정 표현", "planned");
+            Assert(Classifier.Classify("피부손상위험").Single().State == "위험 표현", "risk without wound inference");
+            Assert(Classifier.Classify("PICC").Single().State == "", "unspecified state");
+            Assert(Classifier.Classify("Pupil 3/3 mm, GCS 4/T/4.").Single().Text.EndsWith("4/T/4.", StringComparison.Ordinal), "score unchanged");
+            Assert(Classifier.Classify("간호진단: 감염위험\n소변량 확인함").Last().Category == 10, "renal diagnosis required");
+            Assert(Classifier.Classify("간호진단: 조직관류저하: 신장\nCRRT 시행").Last().Diagnosis == "조직관류저하: 신장", "diagnosis retained");
+            var mixed = Classifier.Classify("Ventilator FiO2 35% 및 ETT 7.5 유지").ToArray();
+            Assert(mixed.Length == 2 && mixed[0].Category == 3 && mixed[1].Category == 7 &&
+                mixed.All(x => x.Review && x.State == ""), "shared sentence linked without ambiguous state assignment");
+            Assert(Classifier.Classify("간호진단 감염위험").Single().Review, "ambiguous heading preserved");
+            Assert(Classifier.Classify("  알 수 없는 문장  ").Single().Text == "  알 수 없는 문장  ", "uncategorized wording retained");
+            foreach (int category in new[] { 0, 1, 3, 4, 5, 7, 9 })
+            {
+                string subject = examples[category].Split(' ')[0];
+                if (category == 1) subject = "PCA";
+                if (category == 5) subject = "JP drain";
+                Assert(Classifier.Classify(subject + " 유지 중").Single().State == "유지 표현", "maintained " + subject);
+                Assert(Classifier.Classify(subject + " 제거함").Single().State == "제거 표현", "removed " + subject);
+                Assert(Classifier.Classify(subject).Single().State == "", "unspecified " + subject);
+            }
+        }
+
+        private static void WriteWorkbook()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "his-nursing-synthetic-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                DateTime date = new DateTime(2026, 11, 2);
+                var capture = new Capture { Patient = "0012345", Encounter = "가상 수진", Date = date,
+                    Expected = 2, ElementCount = 2, FullListEnumerated = true, Elapsed = TimeSpan.FromMilliseconds(1200) };
+                string shortBody = "=  가상 텍스트 _x000D_\r\nPupil 3/3 mm. GCS 4/T/4. ";
+                string longBody = new string('가', 33000) + "🥼";
+                capture.Notes.Add(new Note { Id = "N000001", Stamp = date.AddHours(15), Author = "가상A", Unit = "예시", Body = shortBody });
+                capture.Notes.Add(new Note { Id = "N000002", Stamp = date.AddHours(15), Author = "가상B", Unit = "예시", Body = longBody });
+                Assert(capture.Status == "추출완료", "reconciled extraction status");
+                Assert(new Capture { Expected = 0, FullListEnumerated = true }.Status == "일지없음 확인", "confirmed empty list");
+                Assert(new Capture { Expected = 0 }.Status == "부분추출", "unknown list is not confirmed empty");
+                capture.Unparsed.Add("가상 파싱 실패 원문");
+                Assert(capture.Status == "부분추출", "unparsed item must downgrade status");
+                string file = Workbook.Save(root, capture);
+                Assert(!Directory.GetDirectories(root, ".extracting-*").Any(), "no staging directory after successful write");
+                Assert(Directory.GetFiles(Path.GetDirectoryName(file), "*.txt").Any(x => File.ReadAllText(x) == longBody), "oversize body round trips exactly");
+                using (var zip = ZipFile.OpenRead(file))
+                {
+                    XNamespace s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+                    var sheets = Read(zip, "xl/workbook.xml").Descendants(s + "sheet").ToArray();
+                    Assert(sheets.Length == 4 && (string)sheets[0].Attribute("name") == "항목별 정리", "four named sheets");
+                    var raw = Read(zip, "xl/worksheets/sheet2.xml");
+                    var rows = raw.Descendants(s + "row").ToArray();
+                    Assert(rows.Length == 4, "same timestamp notes and the unparsed row retained");
+                    var id = rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "B2");
+                    Assert(id.Value == "0012345" && (string)id.Attribute("t") == "inlineStr", "patient id stored as text");
+                    var body = rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "J2");
+                    Assert(body.Value == shortBody.Replace("_x000D_", "_x005F_x000D_").Replace("\r", "_x000D_") &&
+                        (string)body.Attribute("t") == "inlineStr" && !raw.Descendants(s + "f").Any(), "exact text escaping and no formula");
+                    Assert(raw.Descendants(s + "hyperlink").Any(x => (string)x.Attribute("ref") == "J3"), "link to complete TXT");
+                    Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
+                    var detail = Read(zip, "xl/worksheets/sheet3.xml");
+                    Assert(detail.Descendants(s + "t").Any(x => x.Value == "N000001"), "classification links to raw note");
+                    Assert(sheets.Select((_, i) => Read(zip, "xl/worksheets/sheet" + (i + 1) + ".xml")).All(x => !x.Descendants(s + "f").Any()), "zero formulas in four tabs");
+                }
+                string sample = Environment.GetEnvironmentVariable("HIS_SYNTHETIC_SAMPLE");
+                if (!string.IsNullOrEmpty(sample)) Workbook.Save(sample, capture);
+                Directory.CreateDirectory(Path.Combine(root, ".git"));
+                bool rejected = false;
+                try { Workbook.Save(root, capture); }
+                catch (CaptureException) { rejected = true; }
+                Assert(rejected, "refuse results inside a git working tree");
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        private static XDocument Read(ZipArchive zip, string path)
+        {
+            using (var stream = zip.GetEntry(path).Open()) return XDocument.Load(stream);
+        }
+
+        private static void Assert(bool condition, string name)
+        {
+            if (!condition) throw new InvalidOperationException("FAIL " + name);
+            assertions++;
+        }
+    }
+}
