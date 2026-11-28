@@ -70,6 +70,11 @@ namespace HisNursing
         private static readonly Regex Author = new Regex(@"^(?:작성자|기록자)\s*[:：]\s*(.+)$");
         private static readonly Regex Unit = new Regex(@"^(?:작성\s*부서|부서|소속)\s*[:：]\s*(.+)$");
         private static readonly Regex VisitType = new Regex(@"^(?:입원|외래|응급|응급실)$");
+        private static readonly Regex RecordAction = new Regex(@"^(?:수정|등록|삭제|변경|조회|작성|저장|임시저장|완료|추가)$");
+        private static readonly Regex PersonName = new Regex(@"^\p{L}[\p{L}\p{M} .'\-]{1,47}$");
+        private static readonly Regex DepartmentName = new Regex(@"(?:병동|병실|중환자실|응급실|간호팀|간호부|센터|수술실|회복실|외래)$");
+        private static readonly Regex StaffHeader = new Regex(
+            @"^\s*(?<name>\p{L}[\p{L}\p{M} .'\-]{1,47}?)\s*\[\s*[0-9A-Za-z_.-]{2,32}\s*/\s*(?<department>[^\]\r\n]{1,50})\s*\]\s*$");
 
         internal static DateTime? ReadDate(IList<string> fields)
         {
@@ -99,11 +104,44 @@ namespace HisNursing
             DateTime time;
             if (!DateTime.TryParseExact(timeText, new[] { "H:mm", "H:mm:ss" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out time))
                 return null;
-            if (offset < fields.Count && VisitType.IsMatch(fields[offset].Trim())) offset++;
-            if (fields.Count - offset < 3) return null;
-            string author = Metadata(fields[offset++], Author);
-            string unit = Metadata(fields[offset++], Unit);
-            if (!PlausibleMetadata(author, 48) || !PlausibleMetadata(unit, 72)) return null;
+            bool bestCareRow = offset < fields.Count && VisitType.IsMatch(fields[offset].Trim());
+            bool hasAction = false;
+            if (bestCareRow)
+            {
+                offset++;
+                hasAction = offset < fields.Count && RecordAction.IsMatch(fields[offset].Trim());
+                if (hasAction) offset++;
+            }
+            if (fields.Count - offset < 2) return null;
+
+            string author = null;
+            string unit = "";
+            if (bestCareRow)
+            {
+                // Read the staff banner among the header fields, after the visit and edit controls.
+                for (int index = offset; index < Math.Min(offset + 2, fields.Count - 1); index++)
+                {
+                    Match staff = StaffHeader.Match(fields[index]);
+                    if (!staff.Success) continue;
+                    author = staff.Groups["name"].Value.Trim();
+                    unit = Metadata(staff.Groups["department"].Value, Unit);
+                    offset = index + 1;
+                    break;
+                }
+            }
+            if (author == null)
+            {
+                // An edit button can be followed by a short label. A bare label is not reliable here.
+                if (hasAction && !Author.IsMatch(fields[offset].Trim())) return null;
+                author = Metadata(fields[offset++], Author);
+                string next = fields[offset].Trim();
+                if (Unit.IsMatch(next) || (fields.Count - offset > 1 &&
+                    (!bestCareRow || (PlausibleMetadata(next, 72) && DepartmentName.IsMatch(next)))))
+                    unit = Metadata(fields[offset++], Unit);
+            }
+            if (!PlausibleMetadata(author, 48) || RecordAction.IsMatch(author) || VisitType.IsMatch(author) ||
+                (bestCareRow && !PersonName.IsMatch(author))) return null;
+            if (unit.Length > 0 && !PlausibleMetadata(unit, 72)) return null;
             string body = string.Join("\n", fields.Skip(offset));
             if (string.IsNullOrWhiteSpace(body)) return null;
             return new Note { Stamp = day.Value.Add(time.TimeOfDay), Author = author, Unit = unit,

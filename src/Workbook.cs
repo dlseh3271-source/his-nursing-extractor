@@ -63,43 +63,25 @@ namespace HisNursing
 
         private static void Write(string directory, string fileName, Capture capture)
         {
-            var all = capture.Notes.OrderByDescending(x => x.Stamp).Select(x => new
-            {
-                Note = x,
-                Regular = x.Regular,
-                Classifications = Classifier.Classify(x.Body).ToArray()
-            }).ToArray();
+            var all = capture.Notes.OrderByDescending(x => x.Stamp).Select(x => new ReportNote(x)).ToArray();
 
-            var summary = new Sheet(directory, "summary", new[] { 43, 43, 43 }, 4, 0);
+            var summary = new Sheet(directory, "summary", new[] { 28, 40, 40, 40 }, 4, 0);
             var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 74 }, 1, 1);
             var detail = new Sheet(directory, "detail", new[] { 15, 13, 18, 28, 32, 65, 18, 18 }, 1, 1);
             var results = new Sheet(directory, "results", new[] { 17, 15, 15, 16, 15, 16, 30, 18, 15, 72, 17, 20, 20 }, 1, 1);
 
-            summary.Header("환자 등록번호", "시작일", "종료일");
-            summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate);
-            summary.Row(0, "추출 일지 수", capture.Notes.Count, capture.Status);
-            summary.Header("N · 나이트", "D · 데이", "E · 이브닝");
+            summary.Header("환자 등록번호", "시작일", "종료일", "");
+            summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, "");
+            summary.Row(0, "추출 일지 수", capture.Notes.Count, capture.Status, "");
+            summary.Header("항목", "N · 나이트", "D · 데이", "E · 이브닝");
             foreach (var day in all.GroupBy(x => x.Note.Stamp.Date))
             {
-                summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "");
-                foreach (bool regular in new[] { true, false })
-                {
-                    string section = regular ? "정규일지" : "기타 일지";
-                    var shiftColumns = new[] { new List<SummaryCell>(), new List<SummaryCell>(), new List<SummaryCell>() };
-                    var counts = new int[3];
-                    foreach (var entry in day.Where(x => x.Regular == regular))
-                    {
-                        Note note = entry.Note;
-                        int shift = Classifier.Shift(note.Stamp);
-                        counts[shift]++;
-                        AddSummaryNote(shiftColumns[shift], note, entry.Classifications);
-                    }
-                    summary.Row(CategoryStyle, counts.Select(count => (object)(section + " · " + count + "건")).ToArray());
-                    for (int row = 0; row < shiftColumns.Max(x => x.Count); row++)
-                        summary.ShiftRow(shiftColumns.Select(x => row < x.Count ? x[row] : null).ToArray());
-                }
+                summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "", "");
+                var byShift = day.ToLookup(x => Classifier.Shift(x.Note.Stamp));
+                WriteRegularSection(summary, Enumerable.Range(0, 3).Select(shift => byShift[shift].Where(x => x.Regular).ToArray()).ToArray());
+                WriteOtherSection(summary, Enumerable.Range(0, 3).Select(shift => byShift[shift].Where(x => !x.Regular).ToArray()).ToArray());
             }
-            if (all.Length == 0) summary.Row(MutedStyle, capture.Status, "", "");
+            if (all.Length == 0) summary.Row(MutedStyle, capture.Status, "", "", "");
 
             raw.Header("작성 날짜", "작성시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "UIA 항목 전체 텍스트");
             detail.Header("작성 날짜", "작성시간", "작성자", "원래 간호진단",
@@ -179,17 +161,71 @@ namespace HisNursing
                 new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml." + kind + "+xml"));
         }
 
-        private static void AddSummaryNote(List<SummaryCell> column, Note note, IEnumerable<Classification> classifications)
+        private static void WriteRegularSection(Sheet summary, ReportNote[][] shifts)
+        {
+            WriteSectionHeading(summary, "정규일지", shifts);
+            int noteCount = shifts.Max(x => x.Length);
+            for (int index = 0; index < noteCount; index++)
+            {
+                var notes = shifts.Select(shift => index < shift.Length ? shift[index] : null).ToArray();
+                summary.ShiftRow(new SummaryCell("작성시각 · 작성자", NoteHeaderStyle),
+                    notes.Select(note => note == null
+                        ? new SummaryCell("정규일지 없음", MutedStyle)
+                        : new SummaryCell(NoteHeading(note.Note), NoteHeaderStyle)).ToArray());
+                for (int category = 0; category < Classifier.Categories.Length; category++)
+                {
+                    var lines = notes.Select(note => note == null ? new string[0] :
+                        CategoryLines(note.Classifications.Where(x => x.Category == category)).ToArray()).ToArray();
+                    int rows = Math.Max(1, lines.Max(shift => shift.Length));
+                    for (int row = 0; row < rows; row++)
+                    {
+                        var label = row == 0 ? new SummaryCell(CategoryHeading(category), CategoryStyle) : null;
+                        var values = lines.Select(shift => row < shift.Length ? new SummaryCell(shift[row], 0) :
+                            row == 0 ? new SummaryCell("기재없음", MutedStyle) : null).ToArray();
+                        summary.ShiftRow(label, values);
+                    }
+                }
+            }
+        }
+
+        private static void WriteOtherSection(Sheet summary, ReportNote[][] shifts)
+        {
+            WriteSectionHeading(summary, "기타 일지", shifts);
+            var columns = shifts.Select(shift =>
+            {
+                var cells = new List<SummaryCell>();
+                foreach (var note in shift)
+                {
+                    cells.Add(new SummaryCell(NoteHeading(note.Note), NoteHeaderStyle));
+                    foreach (var group in note.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
+                    {
+                        cells.Add(new SummaryCell(CategoryHeading(group.Key), CategoryStyle));
+                        cells.AddRange(CategoryLines(group).Select(text => new SummaryCell(text, 0)));
+                    }
+                }
+                return cells;
+            }).ToArray();
+            for (int row = 0; row < columns.Max(x => x.Count); row++)
+                summary.ShiftRow(null, columns.Select(x => row < x.Count ? x[row] : null).ToArray());
+        }
+
+        private static void WriteSectionHeading(Sheet summary, string section, ReportNote[][] shifts)
+        {
+            summary.Row(CategoryStyle, new object[] { section }
+                .Concat(shifts.Select(shift => (object)(section + " · " + shift.Length + "건"))).ToArray());
+        }
+
+        private static string NoteHeading(Note note)
         {
             string stamp = note.Stamp.ToString(note.Stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-            column.Add(new SummaryCell(stamp + "  ·  " + note.Author, NoteHeaderStyle));
-            foreach (var group in classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
-            {
-                column.Add(new SummaryCell((group.Key + 1) + ". " + Classifier.Categories[group.Key], CategoryStyle));
-                foreach (var finding in group.OrderByDescending(x => x.MedicationAdministration))
-                    foreach (string text in SummarySegments(finding.Text.Trim()))
-                        column.Add(new SummaryCell(text, 0));
-            }
+            return stamp + "  ·  " + note.Author;
+        }
+
+        private static string CategoryHeading(int category) { return (category + 1) + ". " + Classifier.Categories[category]; }
+
+        private static IEnumerable<string> CategoryLines(IEnumerable<Classification> classifications)
+        {
+            return classifications.OrderByDescending(x => x.MedicationAdministration).SelectMany(x => SummarySegments(x.Text.Trim()));
         }
 
         private static IEnumerable<string> SummarySegments(string text)
@@ -215,6 +251,19 @@ namespace HisNursing
             internal readonly string Text;
             internal readonly int Style;
             internal SummaryCell(string text, int style) { Text = text; Style = style; }
+        }
+
+        private sealed class ReportNote
+        {
+            internal readonly Note Note;
+            internal readonly bool Regular;
+            internal readonly Classification[] Classifications;
+            internal ReportNote(Note note)
+            {
+                Note = note;
+                Regular = note.Regular;
+                Classifications = Classifier.Classify(note.Body).ToArray();
+            }
         }
 
         private static XElement Rel(string id, string type, string target)
@@ -293,8 +342,9 @@ namespace HisNursing
                 WriteRow(preferredStyle, null, values);
             }
 
-            internal void ShiftRow(SummaryCell[] cells)
+            internal void ShiftRow(SummaryCell label, SummaryCell[] shifts)
             {
+                var cells = new[] { label }.Concat(shifts).ToArray();
                 WriteRow(0, cells.Select(x => x == null ? 0 : x.Style).ToArray(),
                     cells.Select(x => x == null ? null : (object)x.Text).ToArray());
             }
@@ -375,6 +425,8 @@ namespace HisNursing
                         new XAttribute("min", index + 1), new XAttribute("max", index + 1),
                         new XAttribute("width", width), new XAttribute("customWidth", 1)))),
                     rows);
+                if (slug == "summary")
+                    sheet.Element(S + "sheetViews").Element(S + "sheetView").SetAttributeValue("zoomScale", 90);
                 if (filterRow > 0)
                     sheet.Add(new XElement(S + "autoFilter", new XAttribute("ref", "A" + filterRow + ":" + (char)('A' + widths.Length - 1) + number)));
                 if (hyperlinks.HasElements) sheet.Add(hyperlinks);

@@ -68,6 +68,17 @@ namespace HisNursing
             var bestCare = NoteParser.Parse(new[] { "2026-02-20 05:00", "응급", "가상간호사", "예시병동", "예시 제목", "본문" });
             Assert(bestCare != null && bestCare.Author == "가상간호사" && bestCare.Unit == "예시병동" &&
                 bestCare.Body == "예시 제목\n본문" && bestCare.ElementText.Contains("\n응급\n"), "BESTCare visit label does not shift author or body");
+            var bestCareStaff = NoteParser.Parse(new[] { "2026-02-20 05:00", "응급", "수정", "예시구분",
+                "가상작성자  [ X1234 / SICU ]", "원문 문장." });
+            Assert(bestCareStaff != null && bestCareStaff.Author == "가상작성자" && bestCareStaff.Unit == "SICU" &&
+                bestCareStaff.Body == "원문 문장." && bestCareStaff.ElementText.Contains("\n수정\n예시구분\n"),
+                "read the person from the staff banner and preserve edit metadata in the UI text");
+            Assert(NoteParser.Parse(new[] { "2026-02-20 05:00", "응급", "수정", "예시구분", "본문" }) == null,
+                "do not guess a writer from an edit control or adjacent label");
+            var namedDepartment = NoteParser.Parse(new[] { "2026-02-20 05:00", "입원", "등록",
+                "가상작성자 [ X1000 / 예시병동 ]", "원문" });
+            Assert(namedDepartment != null && namedDepartment.Author == "가상작성자" && namedDepartment.Unit == "예시병동",
+                "a department in the staff banner stays separate from the writer");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 0, 0, 0)) == 0, "midnight retains date and stays Night");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 6, 59, 59)) == 0, "end of Night");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 7, 0, 0)) == 1, "Day begins 07:00");
@@ -203,8 +214,8 @@ namespace HisNursing
                         date.ToOADate().ToString(CultureInfo.InvariantCulture), "unparsed target day retained");
                     Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
                     var summaryRows = overview.Descendants(s + "row").ToArray();
-                    Assert(summaryRows[3].Elements(s + "c").Take(3).Select(x => x.Value)
-                        .SequenceEqual(new[] { "N · 나이트", "D · 데이", "E · 이브닝" }), "three adjacent shift columns");
+                    Assert(summaryRows[3].Elements(s + "c").Select(x => x.Value)
+                        .SequenceEqual(new[] { "항목", "N · 나이트", "D · 데이", "E · 이브닝" }), "category and three adjacent shift columns");
                     var noteHeaders = summaryRows.Skip(4).SelectMany(x => x.Elements(s + "c")).Where(cell =>
                         System.Text.RegularExpressions.Regex.IsMatch(cell.Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}  ·  ")).ToArray();
                     string[][] expectedHeaders = {
@@ -214,14 +225,24 @@ namespace HisNursing
                     };
                     Assert(noteHeaders.Length == 6, "each note header is emitted once");
                     for (int shift = 0; shift < 3; shift++)
-                        Assert(noteHeaders.Where(cell => ((string)cell.Attribute("r"))[0] == 'A' + shift)
+                        Assert(noteHeaders.Where(cell => ((string)cell.Attribute("r"))[0] == 'B' + shift)
                             .Select(cell => cell.Value).SequenceEqual(expectedHeaders[shift]), "newest first within shift " + shift);
-                    Assert(summaryRows[5].Elements(s + "c").All(x => x.Value == "정규일지 · 1건") &&
-                        summaryRows[6].Elements(s + "c").Select(cell => cell.Value).SequenceEqual(expectedHeaders.Select(x => x[0])),
+                    Assert(summaryRows[5].Elements(s + "c").Skip(1).All(x => x.Value == "정규일지 · 1건") &&
+                        summaryRows[6].Elements(s + "c").Skip(1).Select(cell => cell.Value).SequenceEqual(expectedHeaders.Select(x => x[0])),
                         "regular notes for all three shifts start on the same row");
-                    Assert(summaryRows.Any(row => row.Elements(s + "c").Select(cell => cell.Value)
+                    Assert(summaryRows.Any(row => row.Elements(s + "c").Skip(1).Select(cell => cell.Value)
                         .SequenceEqual(new[] { "기타 일지 · 1건", "기타 일지 · 0건", "기타 일지 · 1건" })),
                         "other notes share a section below the regular notes");
+                    Assert(summaryRows[7].Elements(s + "c").Select(cell => cell.Value)
+                        .SequenceEqual(new[] { "1. 신체보호대 적용", "기재없음", "기재없음", "기재없음" }),
+                        "missing observations are explicit in all duties");
+                    Assert(summaryRows[8].Elements(s + "c").Select(cell => cell.Value)
+                        .SequenceEqual(new[] { "2. PCA", "PCA 유지 중.", "기재없음", "기재없음" }),
+                        "PCA occupies the same row for all duties");
+                    Assert(summaryRows[9].Elements(s + "c").Select(cell => cell.Value)
+                        .SequenceEqual(new[] { "3. Pupil size / Reflex / GCS", "기재없음", "기재없음", "Pupil 3/3 mm." }) &&
+                        summaryRows[10].Elements(s + "c").Single().Value == "GCS 4/T/4.",
+                        "multiline findings continue without shifting subsequent categories");
                     Assert(rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "E2").Value == "정규" &&
                         rows[3].Elements(s + "c").Single(x => (string)x.Attribute("r") == "E4").Value == "정규",
                         "raw notes flag only fall-risk diagnoses as regular");
