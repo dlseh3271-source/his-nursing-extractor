@@ -25,14 +25,14 @@ namespace HisNursing
         private static readonly Regex[] Rules = {
             new Regex(@"신체\s*보호대|(?<![a-z])restraints?(?![a-z])", Options),
             new Regex(@"(?<![a-z])(?:(?:IV|epidural)\s*[- ]?)?(?:PCA|PCEA)(?![a-z])|patient[\s-]*controlled\s+analgesia|자가\s*통증\s*조절|무통\s*(?:주사|주입(?:기|장치)?)", Options),
-            new Regex(@"pupils?|light\s*reflex|동공|대광\s*반사|(?<![a-z])GCS(?![a-z])|의식\s*수준", Options),
+            new Regex(@"pupils?|(?<![a-z])(?:light\s*)?reflex(?:es)?(?![a-z])|동공|대광\s*반사|빛\s*반사|(?<![a-z])GCS(?![a-z])|의식\s*수준|사지\s*근력|(?:상지|하지)\s*근력|muscle\s*(?:power|strength)", Options),
             new Regex(@"room\s*air|nasal\s*cannula|simple\s*mask|reservoir\s*mask|산소|인공\s*호흡기|ventilator|(?<![a-z])(?:HFNC|FiO[2₂]|PEEP)(?![a-z])", Options),
             new Regex(@"foley|유치\s*도뇨관|유치\s*카테터", Options),
             new Regex(@"percutaneous\s+(?:(?:catheter|pigtail)\s+)?drain(?:age)?|(?<![a-z])(?:JP\s*[- ]?\s*drain(?:age)?|drains?|hemo\s*[- ]?\s*vac|EVD|PCD)(?![a-z])|배액\s*관", Options),
             new Regex(@"(?:신장|신조직|renal).{0,18}(?:조직\s*)?관류|조직\s*관류.{0,20}(?:신장|신조직|renal)", Options),
             new Regex(@"endotracheal\s*tube|(?<![a-z])(?:E[- ]?tube|ETT|intubation|tracheostomy|T[- ]?cannula)(?![a-z])|인공\s*기도|기관\s*(?:내\s*(?:관|튜브)|삽관|절개관)|cuff\s*pressure", Options),
             new Regex(@"(?<![a-z])(?:erosions?|redness|erythema|abrasions?|excoriations?|lacerations?|blisters?|skin\s*(?:tears?|denudation)|wounds?|crust(?:s|ing|ed)?|scabs?|eschar|maceration|fissures?|ecchymosis|bruis(?:e|es|ing))(?![a-z])|미란|발적|홍반|찰과상|열상|피부\s*(?:찢어짐|벗겨짐|균열|박리)|수포|물집|욕창|상처|가피|딱지|짓무름|피부\s*손상(?!\s*(?:위험|목록|부위))|pressure\s*(?:injur(?:y|ies)|ulcer)", Options),
-            new Regex(@"중심\s*정맥\s*관|동맥\s*(?:관|라인|카테터)|혈관\s*카테터|central\s*(?:line|venous\s*catheter)|arterial\s*(?:line|catheter)|(?<![a-z])(?:CVC|PICC|[AC][- ]?line)(?![a-z])", Options)
+            new Regex(@"중심\s*정맥\s*관|동맥\s*(?:관|라인|카테터)|혈관\s*카테터|central\s*(?:line|venous\s*catheter)|(?:arterial|artery)\s*(?:line|catheter)|(?<![a-z])(?:CVC|PICC|[AC][- ]?line)(?![a-z])", Options)
         };
         private static readonly Regex Diagnosis = new Regex(@"^\s*[\[<(\x3008]*\s*(?:간호\s*진단(?:명)?|진단(?:명)?)\s*(?:(?:[:：\]>)\x3009]\s*)+|$)(.*)$");
         private static readonly Regex Assessment = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*)?사정\s*(?:[:：\]>)]\s*|$)");
@@ -63,6 +63,30 @@ namespace HisNursing
         private static readonly Regex Removed = new Regex(@"제거(?:함|됨|하였|했|한|[.。]|\s*$)|발관(?:함|됨|[.。]|\s*$)|\b(?:removed|discontinued|extubated)\b", Options);
         private static readonly Regex Maintained = new Regex(@"유지\s*중|유지\s*함|유지\s*됨|적용\s*중|in\s+place|running", Options);
         private static readonly Regex Applied = new Regex(@"삽입(?:함|됨|했)|적용(?:함|됨|했)|\b(?:inserted|started|applied)\b", Options);
+
+
+        // Suppress only the requested routine wording in the derived views.
+        // The original Note.Body / ElementText are never edited.
+        private static readonly Regex RoutineDiagnosis = new Regex(
+            @"^(?:감염위험(?:성)?|피부손상(?:위험(?:성)?)?|낙상위험(?:성)?)$", Options);
+        private static readonly Regex RoutineWithoutResult = new Regex(
+            @"^(?:의식수준(?:을)?사정함|의식수준(?:의)?변화(?:가있는지)?관찰함|동공크기(?:를)?확인함|감염증상(?:이있는지)?확인함|bedridden상태임|시트(?:의)?주름(?:을)?펴줌|시트(?:를)?이용하여환자(?:를)?들어옮겨줌|욕창(?:을)?사정함|침대에발뒤꿈치(?:가)?닿지않게해줌|이동시팔꿈치(?:나|와|및)발꿈치(?:가)?끌리지않도록함|피부상태(?:를)?관찰함|피부(?:를)?깨끗하게해줌|욕창예방용매트리스(?:를)?적용해줌|엉덩이에바람통하게해줌|낙상고위험팔찌(?:를)?착용해줌|안전간호(?:를)?제공함|안전한환경(?:을)?제공함|침대난간(?:을)?올려줌|낙상위험(?:도)?(?:을)?(?:사정|평가|확인)함)$", Options);
+        private static readonly Regex RoutineWithRequestedDetails = new Regex(
+            @"^(?:(?:arterial|artery)line삽입부위(?:를)?관찰함|체온(?:을)?측정함|whitebloodcelldifferentialcount검사결과(?:를)?확인함|자세(?:를)?변경해줌|젤패드(?:를)?적용함)(?:\([^\r\n]*\))?$", Options);
+        private static readonly Regex RoutineIntracranialCheck = new Regex(
+            @"^뇌내압상승증상(?:\([^)]*\))?(?:이)?있는지확인함$", Options);
+
+        private static string CompactRoutineText(string text)
+        {
+            return Regex.Replace((text ?? "").Trim().TrimEnd('.', '。', '!', '?'), @"\s+", "");
+        }
+
+        internal static bool IsRoutineExcluded(string text)
+        {
+            string compact = CompactRoutineText(text);
+            return RoutineDiagnosis.IsMatch(compact) || RoutineWithoutResult.IsMatch(compact) ||
+                RoutineWithRequestedDetails.IsMatch(compact) || RoutineIntracranialCheck.IsMatch(compact);
+        }
 
         internal static bool HasFallRiskDiagnosis(string body)
         {
@@ -107,7 +131,7 @@ namespace HisNursing
                 string text = source;
                 string trimmed = text.Trim();
                 var heading = Diagnosis.Match(trimmed);
-                if (heading.Success || AcutePainHeading.IsMatch(trimmed))
+                if (heading.Success || AcutePainHeading.IsMatch(trimmed) || RoutineDiagnosis.IsMatch(CompactRoutineText(trimmed)))
                 {
                     diagnosis = heading.Success ? heading.Groups[1].Value : trimmed.Trim('<', '>', '[', ']', '(', ')', '.', '。', ' ');
                     section = 0;
@@ -119,11 +143,14 @@ namespace HisNursing
                 var intervention = Intervention.Match(trimmed);
                 if (assessment.Success) section = 1;
                 if (intervention.Success) section = 2;
+                string content = assessment.Success ? trimmed.Substring(assessment.Length) :
+                    intervention.Success ? trimmed.Substring(intervention.Length) :
+                    heading.Success ? heading.Groups[1].Value : trimmed;
+                // Filter before both category and Other emission; retain heading context above.
+                if (IsRoutineExcluded(content)) continue;
                 var matches = new List<int>();
                 for (int i = 0; i < Rules.Length; i++)
                     if (i != 8 && Rules[i].IsMatch(text)) matches.Add(i);
-                string content = assessment.Success ? trimmed.Substring(assessment.Length) :
-                    intervention.Success ? trimmed.Substring(intervention.Length) : trimmed;
                 if (catheterContext && matches.Count == 0 && CatheterDetail.IsMatch(content)) matches.Add(9);
                 if (content.Length != 0) catheterContext = matches.Contains(9);
                 if (!heading.Success && Rules[6].IsMatch(diagnosis) && RenalContext.IsMatch(text) && !matches.Contains(6))

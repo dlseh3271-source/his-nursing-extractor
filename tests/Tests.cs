@@ -157,6 +157,39 @@ namespace HisNursing
                 mixed.All(x => x.Review && x.State == ""), "shared sentence linked without ambiguous state assignment");
             Assert(Classifier.Classify("간호진단 감염위험").Single().Review, "ambiguous heading preserved");
             Assert(Classifier.Classify("  알 수 없는 문장  ").Single().Text == "  알 수 없는 문장  ", "uncategorized wording retained");
+
+            string[] routine = {
+                "의식수준을 사정함.", "의식수준 변화가 있는지 관찰함.", "동공크기 확인함.",
+                "arterial line 삽입부위 관찰함 (부위: 예시).", "artery line 삽입부위 관찰함.",
+                "뇌내압 상승 증상(의식변화, 맥박분당 60회미만, 혈압상승, 불규칙한호흡)이 있는지 확인함.",
+                "감염위험.", "체온 측정함 (부위 : 예시 , 체온(℃) : 36.5 ℃).",
+                "감염 증상이 있는지 확인함.", "White Blood Cell differential count 검사결과 확인함 (상세내용 : 예시).",
+                "bed   ridden 상태임.", "피부손상.", "자세 변경해줌 (종류 : Lt. lateral ).",
+                "시트의 주름을 펴줌.", "시트를 이용하여 환자를 들어 옮겨 줌.", "욕창 사정함.",
+                "젤 패드 적용함 (부위 : 예시).", "침대에 발뒤꿈치가 닿지 않게 해줌.",
+                "이동시 팔꿈치나 발꿈치가 끌리지 않도록 함.", "피부 상태를 관찰함.", "피부를 깨끗하게 해줌.",
+                "욕창예방용 매트리스 적용해줌.", "엉덩이에\u00a0 바람 통하게 해줌.",
+                "낙상위험.", "낙상고위험 팔찌 착용해줌.", "안전간호를 제공함.",
+                "안전한 환경 제공함.", "침대 난간을 올려줌."
+            };
+            foreach (string phrase in routine)
+                Assert(!Classifier.Classify(phrase).Any(), "routine wording omitted from all derived categories");
+            var neuro = Classifier.Classify("빛반사 평가함 (Rt : Prompt, Lt : Sluggish).\n사지 근력 평가함 (예시: IV).\n의식수준을 사정함.\nGCS 4/T/4.").ToArray();
+            Assert(neuro.Length == 3 && neuro.All(x => x.Category == 2) &&
+                neuro.Any(x => x.Text.Contains("Sluggish")) && neuro.Any(x => x.Text.Contains("IV")),
+                "light reflex and extremity strength retain results only in neurological category");
+            Assert(Classifier.Classify("빛반사 평가함. 사지근력평가함.").All(x => x.Category == 2) &&
+                Classifier.Classify("빛반사 평가함. 사지근력평가함.").Count() == 2,
+                "bare reflex and strength phrases stay in neurological category");
+            var pain = Classifier.Classify("급성통증. 진통제의 효과를 확인함. 진통제의 부작용이 있는지 확인함. bed ridden 상태임.").ToArray();
+            Assert(pain.Length == 3 && pain.All(x => x.Category == 10), "pain heading, analgesic effect and adverse effects retained");
+            Assert(Classifier.Classify("artery line 유지 중 (위치: 예시).").Single().Category == 9, "artery line maintenance retained");
+            Assert(Classifier.Classify("의식수준 변화 관찰함. GCS 3/T/5. 검사실 보냄.").Count() == 2,
+                "routine filter must not drop adjacent findings or events");
+            Assert(Classifier.Classify("동공크기 확인함 (예시: 3/3 mm).").Any(x => x.Category == 2),
+                "pupil measurement with actual values is not generic boilerplate");
+            Assert(Classifier.HasFallRiskDiagnosis("낙상위험. 침대 난간을 올려줌."), "filter does not change regular note detection");
+
             foreach (int category in new[] { 0, 1, 3, 4, 5, 7, 9 })
             {
                 string subject = examples[category].Split(' ')[0];

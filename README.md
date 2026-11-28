@@ -1,5 +1,7 @@
 # HIS Nursing Extractor
 
+> 현재 main 소스는 v0.2.6이며 `release/`의 배포 EXE는 마지막 Windows 빌드인 v0.2.5이다. v0.2.6은 Windows에서 빌드 및 회귀 테스트를 실행한 뒤 배포 파일을 갱신해야 한다.
+
 BESTCare 2.0에 현재 선택된 환자의 간호일지를 지정한 작성 날짜 범위로 추려 XLSX에 저장하는 Windows 프로그램입니다.
 
 1. HIS에서 환자의 간호일지를 열고 필요한 날짜를 모두 포함하도록 HIS 조회 기간을 설정합니다.
