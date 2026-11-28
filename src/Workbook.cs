@@ -66,6 +66,7 @@ namespace HisNursing
             var all = capture.Notes.OrderByDescending(x => x.Stamp).Select(x => new
             {
                 Note = x,
+                Regular = x.Regular,
                 Classifications = Classifier.Classify(x.Body).ToArray()
             }).ToArray();
 
@@ -81,25 +82,22 @@ namespace HisNursing
             foreach (var day in all.GroupBy(x => x.Note.Stamp.Date))
             {
                 summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "");
-                var shiftColumns = new[] { new List<SummaryCell>(), new List<SummaryCell>(), new List<SummaryCell>() };
-                foreach (var entry in day)
+                foreach (bool regular in new[] { true, false })
                 {
-                    Note note = entry.Note;
-                    var column = shiftColumns[Classifier.Shift(note.Stamp)];
-                    string stamp = note.Stamp.ToString(note.Stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-                    column.Add(new SummaryCell(stamp + "  ·  " + note.Author, NoteHeaderStyle));
-                    foreach (var group in entry.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
+                    string section = regular ? "정규일지" : "기타 일지";
+                    var shiftColumns = new[] { new List<SummaryCell>(), new List<SummaryCell>(), new List<SummaryCell>() };
+                    var counts = new int[3];
+                    foreach (var entry in day.Where(x => x.Regular == regular))
                     {
-                        column.Add(new SummaryCell((group.Key + 1) + ". " + Classifier.Categories[group.Key], CategoryStyle));
-                        foreach (var finding in group.OrderByDescending(x => x.MedicationAdministration))
-                            foreach (string text in SummarySegments(finding.Text.Trim()))
-                                column.Add(new SummaryCell(text, 0));
+                        Note note = entry.Note;
+                        int shift = Classifier.Shift(note.Stamp);
+                        counts[shift]++;
+                        AddSummaryNote(shiftColumns[shift], note, entry.Classifications);
                     }
+                    summary.Row(CategoryStyle, counts.Select(count => (object)(section + " · " + count + "건")).ToArray());
+                    for (int row = 0; row < shiftColumns.Max(x => x.Count); row++)
+                        summary.ShiftRow(shiftColumns.Select(x => row < x.Count ? x[row] : null).ToArray());
                 }
-                foreach (var column in shiftColumns.Where(x => x.Count == 0))
-                    column.Add(new SummaryCell("현재 목록에 일지 없음", MutedStyle));
-                for (int row = 0; row < shiftColumns.Max(x => x.Count); row++)
-                    summary.ShiftRow(shiftColumns.Select(x => row < x.Count ? x[row] : null).ToArray());
             }
             if (all.Length == 0) summary.Row(MutedStyle, capture.Status, "", "");
 
@@ -115,7 +113,7 @@ namespace HisNursing
                 {
                     Note note = entry.Note;
                     raw.Row(0, day, note.Stamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture), note.Author, note.Unit,
-                        note.Regular ? "정규" : "기타", note.Body, note.ElementText);
+                        entry.Regular ? "정규" : "기타", note.Body, note.ElementText);
                 }
                 foreach (string original in unparsedByDay[day])
                     raw.Row(5, day, "", "", "", "파싱 확인 필요", original, null);
@@ -133,13 +131,13 @@ namespace HisNursing
 
             results.Header("환자 등록번호", "시작일", "종료일", "추출 일지 수", "정규일지 수", "이벤트 및 기타",
                 "추출 상태", "분류 확인 필요", "처리시간 (초)", "확인 사항", "확인한 목록 요소", "파싱 확인 필요", "날짜 확인 필요");
-            int regular = capture.Notes.Count(x => x.Regular);
+            int regularCount = all.Count(x => x.Regular);
             var issues = new List<string> { "HIS에서 조회해 둔 현재 목록을 기준으로 추출했습니다." };
             if (!capture.FullListEnumerated) issues.Add("전체 목록 열거를 확인하지 못했습니다.");
             if (capture.UnknownDates != 0) issues.Add("작성 날짜를 확인하지 못한 항목은 건수에 표시했습니다.");
             if (capture.Unparsed.Count != 0) issues.Add("기간 내 작성자 또는 본문을 분리하지 못한 항목은 원문 탭에 표시했습니다.");
-            results.Row(capture.Complete ? 0 : 5, capture.Patient, capture.StartDate, capture.EndDate, capture.Notes.Count, regular,
-                capture.Notes.Count - regular, capture.Status,
+            results.Row(capture.Complete ? 0 : 5, capture.Patient, capture.StartDate, capture.EndDate, capture.Notes.Count, regularCount,
+                capture.Notes.Count - regularCount, capture.Status,
                 all.Sum(x => x.Classifications.Count(c => c.Review || c.State == "상태 표현 확인 필요")),
                 Math.Round(capture.Elapsed.TotalSeconds, 3), string.Join(" ", issues), capture.ElementCount, capture.Unparsed.Count, capture.UnknownDates);
 
@@ -179,6 +177,19 @@ namespace HisNursing
         {
             return new XElement(C + "Override", new XAttribute("PartName", path),
                 new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml." + kind + "+xml"));
+        }
+
+        private static void AddSummaryNote(List<SummaryCell> column, Note note, IEnumerable<Classification> classifications)
+        {
+            string stamp = note.Stamp.ToString(note.Stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            column.Add(new SummaryCell(stamp + "  ·  " + note.Author, NoteHeaderStyle));
+            foreach (var group in classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
+            {
+                column.Add(new SummaryCell((group.Key + 1) + ". " + Classifier.Categories[group.Key], CategoryStyle));
+                foreach (var finding in group.OrderByDescending(x => x.MedicationAdministration))
+                    foreach (string text in SummarySegments(finding.Text.Trim()))
+                        column.Add(new SummaryCell(text, 0));
+            }
         }
 
         private static IEnumerable<string> SummarySegments(string text)

@@ -1,8 +1,12 @@
 param(
     [ValidateSet('App', 'Tests', 'All')]
-    [string] $Target = 'All'
+    [string] $Target = 'All',
+    [switch] $PrepareRelease
 )
 $ErrorActionPreference = 'Stop'
+if ($PrepareRelease -and $Target -ne 'All') {
+    throw 'Preparing a release requires building the application and running the tests.'
+}
 $root = Split-Path -Parent $PSScriptRoot
 $framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
@@ -30,4 +34,9 @@ if ($Target -in 'Tests', 'All') {
     if ($LASTEXITCODE -ne 0) { throw 'Test compile failed.' }
     & "$bin\HIS Nursing Extractor.Tests.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+}
+if ($PrepareRelease) {
+    $release = Join-Path $root 'release'
+    New-Item -ItemType Directory -Path $release -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $bin 'HIS Nursing Extractor.exe') -Destination $release -Force
 }

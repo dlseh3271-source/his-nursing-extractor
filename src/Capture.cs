@@ -22,7 +22,7 @@ namespace HisNursing
         internal string Unit;
         internal string Body;
         internal string ElementText;
-        internal bool Regular { get { return Regex.IsMatch(Body, @"낙상\s*위험"); } }
+        internal bool Regular { get { return Classifier.HasFallRiskDiagnosis(Body); } }
     }
 
     internal sealed class Capture

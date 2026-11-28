@@ -55,6 +55,12 @@ namespace HisNursing
             Assert(note.Author == "가상간호사" && note.Unit == "예시병동", "author and unit");
             Assert(note.Body == "간호진단: 낙상 위험\n  GCS 4/T/4\r\n 원문  \nFoley catheter 제거함.", "preserve field content and whitespace");
             Assert(note.Regular, "fall-risk marker");
+            Assert(Classifier.HasFallRiskDiagnosis("보행 도움 제공함. 낙상위험. 침상난간 올림."), "BESTCare standalone fall-risk diagnosis");
+            Assert(Classifier.HasFallRiskDiagnosis("[간호진단]\n- 보행 불안정과 관련된 낙상 위험성.\n간호행위: 보행 보조함."),
+                "structured nursing diagnosis on a separate line");
+            Assert(!Classifier.HasFallRiskDiagnosis("간호진단: 급성통증. 간호사정: 낙상위험 점수 확인. 간호행위: 낙상위험 교육."), "assessment and education do not qualify");
+            Assert(!Classifier.HasFallRiskDiagnosis("간호행위: 수혈을 시행함. 낙상위험 예방교육함."), "transfusion stays an event without a fall-risk diagnosis");
+            Assert(!Classifier.HasFallRiskDiagnosis("간호행위: 예방교육함. 낙상위험."), "a standalone term inside an identified intervention is not a diagnosis");
             Assert(NoteParser.Parse(new[] { "2026.11.2. 22:30", "작성자", "부서", "PCA 유지 중" }) != null, "combined date and time");
             Assert(NoteParser.Parse(new[] { "2026-02-30 22:30", "가상", "가상병동", "기타" }) == null, "invalid calendar date");
             Assert(NoteParser.Parse(new[] { "2026-02-20 25:00", "가상", "가상병동", "기타" }) == null, "invalid time");
@@ -160,13 +166,13 @@ namespace HisNursing
                 DateTime date = new DateTime(2026, 11, 2);
                 var capture = new Capture { Patient = "0012345", StartDate = date, EndDate = date.AddDays(1),
                     ElementCount = 2, FullListEnumerated = true, Elapsed = TimeSpan.FromMilliseconds(1200) };
-                string shortBody = "=  가상 텍스트 _x000D_\r\nPupil 3/3 mm. GCS 4/T/4. ";
+                string shortBody = "=  가상 텍스트 _x000D_\r\nPupil 3/3 mm. GCS 4/T/4.\n간호진단: 낙상 위험.";
                 string longBody = new string('가', 33000) + "🥼";
                 capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상C", Unit = "예시",
                     Body = "JP drain 유지 중. 보호자 교육함. 항생제를 투여함. 네뷸라이저 시행함." });
-                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddMinutes(15), Author = "가상D", Unit = "예시", Body = "PCA 유지 중." });
-                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(3).AddMinutes(30), Author = "가상E", Unit = "예시", Body = "crust 생김." });
-                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(9).AddMinutes(5), Author = "가상F", Unit = "예시", Body = "arterial line 유지 중." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddMinutes(15), Author = "가상D", Unit = "예시", Body = "낙상위험. PCA 유지 중." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(3).AddMinutes(30), Author = "가상E", Unit = "예시", Body = "수혈을 시행함. 간호사정: 낙상위험 평가함. crust 생김." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(9).AddMinutes(5), Author = "가상F", Unit = "예시", Body = "[간호진단] 낙상 위험. arterial line 유지 중." });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상A", Unit = "예시", Body = shortBody });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상B", Unit = "예시", Body = longBody });
                 Assert(capture.Status == "현재 목록에서 추출 완료", "complete extraction from the loaded list");
@@ -202,7 +208,7 @@ namespace HisNursing
                     var noteHeaders = summaryRows.Skip(4).SelectMany(x => x.Elements(s + "c")).Where(cell =>
                         System.Text.RegularExpressions.Regex.IsMatch(cell.Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}  ·  ")).ToArray();
                     string[][] expectedHeaders = {
-                        new[] { "2026-11-03 03:30  ·  가상E", "2026-11-03 00:15  ·  가상D" },
+                        new[] { "2026-11-03 00:15  ·  가상D", "2026-11-03 03:30  ·  가상E" },
                         new[] { "2026-11-03 09:05  ·  가상F", "2026-11-02 09:00  ·  가상C" },
                         new[] { "2026-11-03 19:00  ·  가상A", "2026-11-03 19:00  ·  가상B" }
                     };
@@ -210,9 +216,15 @@ namespace HisNursing
                     for (int shift = 0; shift < 3; shift++)
                         Assert(noteHeaders.Where(cell => ((string)cell.Attribute("r"))[0] == 'A' + shift)
                             .Select(cell => cell.Value).SequenceEqual(expectedHeaders[shift]), "newest first within shift " + shift);
-                    Assert(summaryRows[5].Elements(s + "c").Count() == 3 &&
-                        summaryRows[5].Elements(s + "c").Select(cell => cell.Value).SequenceEqual(expectedHeaders.Select(x => x[0])),
-                        "first notes for all three shifts start on the same row");
+                    Assert(summaryRows[5].Elements(s + "c").All(x => x.Value == "정규일지 · 1건") &&
+                        summaryRows[6].Elements(s + "c").Select(cell => cell.Value).SequenceEqual(expectedHeaders.Select(x => x[0])),
+                        "regular notes for all three shifts start on the same row");
+                    Assert(summaryRows.Any(row => row.Elements(s + "c").Select(cell => cell.Value)
+                        .SequenceEqual(new[] { "기타 일지 · 1건", "기타 일지 · 0건", "기타 일지 · 1건" })),
+                        "other notes share a section below the regular notes");
+                    Assert(rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "E2").Value == "정규" &&
+                        rows[3].Elements(s + "c").Single(x => (string)x.Attribute("r") == "E4").Value == "정규",
+                        "raw notes flag only fall-risk diagnoses as regular");
                     var summaryText = overview.Descendants(s + "t").Select(x => x.Value).ToList();
                     var segments = summaryText.Where(x => x.StartsWith("가가", StringComparison.Ordinal)).ToArray();
                     Assert(segments.All(x => x.Length <= 320) && string.Concat(segments) == longBody,

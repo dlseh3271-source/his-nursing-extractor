@@ -14,6 +14,7 @@ local/
 *.txt
 *.zip
 *.exe
+!/release/HIS Nursing Extractor.exe
 *.dll
 *.pdb
 *.png

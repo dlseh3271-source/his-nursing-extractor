@@ -11,4 +11,6 @@ BESTCare 2.0에 현재 선택된 환자의 간호일지를 지정한 작성 날�
 
 실행에는 Windows와 .NET Framework 4.8이 필요합니다. 개발용 `scripts/build.ps1`은 GUI EXE를 빌드하고 합성 데이터 테스트를 실행합니다.
 
+다른 Windows PC에서는 비공개 저장소에 로그인해 [최신 EXE](release/HIS%20Nursing%20Extractor.exe)를 받거나, 저장소를 내려받은 뒤 `release/HIS Nursing Extractor.exe`를 엽니다. 새 배포본을 준비할 때는 `scripts/build.ps1 -PrepareRelease`를 사용합니다.
+
 [개발 명세](PROJECT_SPEC.md) · [진행 현황](PROGRESS.md) · [테스트 결과](TEST_RESULTS.md) · [변경 이력](CHANGELOG.md)

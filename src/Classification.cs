@@ -34,10 +34,15 @@ namespace HisNursing
             new Regex(@"(?<![a-z])(?:erosions?|redness|erythema|abrasions?|excoriations?|lacerations?|blisters?|skin\s*(?:tears?|denudation)|wounds?|crust(?:s|ing|ed)?|scabs?|eschar|maceration|fissures?|ecchymosis|bruis(?:e|es|ing))(?![a-z])|미란|발적|홍반|찰과상|열상|피부\s*(?:찢어짐|벗겨짐|균열|박리)|수포|물집|욕창|상처|가피|딱지|짓무름|피부\s*손상(?!\s*(?:위험|목록|부위))|pressure\s*(?:injur(?:y|ies)|ulcer)", Options),
             new Regex(@"중심\s*정맥\s*관|동맥\s*(?:관|라인|카테터)|혈관\s*카테터|central\s*(?:line|venous\s*catheter)|arterial\s*(?:line|catheter)|(?<![a-z])(?:CVC|PICC|[AC][- ]?line)(?![a-z])", Options)
         };
-        private static readonly Regex Diagnosis = new Regex(@"^\s*(?:간호\s*진단|진단)\s*[:：]\s*(.+)$");
+        private static readonly Regex Diagnosis = new Regex(@"^\s*[\[<(\x3008]*\s*(?:간호\s*진단(?:명)?|진단(?:명)?)\s*(?:(?:[:：\]>)\x3009]\s*)+|$)(.*)$");
         private static readonly Regex Assessment = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*)?사정\s*(?:[:：\]>)]\s*|$)");
-        private static readonly Regex Intervention = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*(?:행위|중재|수행|계획|교육|평가)|중재)\s*(?:[:：\]>)]\s*|$)");
-        private static readonly Regex SentenceBoundary = new Regex(@"[\r\n]+|(?<=[.!?。])(?<!\bLt\.)(?<!\bRt\.)(?<!\bNo\.)(?<!\bDr\.)\s+(?!\d)|(?<![\s\[<])(?=[ \t]*[\[<]?[ \t]*간호\s*(?:진단|사정|행위|중재|수행|계획|교육|평가)\s*[:：\]>])", Options);
+        private static readonly Regex Intervention = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*(?:행위|중재|수행|계획|교육|평가|목표)|중재)\s*(?:[:：\]>)]\s*|$)");
+        private static readonly Regex SentenceBoundary = new Regex(@"[\r\n]+|(?<=[.!?。])(?<!\bLt\.)(?<!\bRt\.)(?<!\bNo\.)(?<!\bDr\.)\s+(?!\d)|(?<![\s\[<])(?=[ \t]*[\[<]?[ \t]*간호\s*(?:진단(?:명)?|사정|행위|중재|수행|계획|교육|평가|목표)\s*[:：\]>])", Options);
+        private const string FallRiskLabel = @"낙상\s*(?:의\s*)?위험(?:성)?";
+        private static readonly Regex FallRisk = new Regex(FallRiskLabel);
+        private static readonly Regex BareFallRiskDiagnosis = new Regex(@"^[\s\[<(•·-]*" + FallRiskLabel + @"[\s\]>)。.]*$");
+        private static readonly Regex RelatedFallRiskDiagnosis = new Regex(@"^.{1,120}관련된\s*" + FallRiskLabel + @"[\s。.]*$");
+        private static readonly Regex FallRiskNarrative = new Regex(@"평가|점수|위험도|예방|교육|낮음|없음|제외|해제|사정|설명|안내|유의");
         private static readonly Regex CatheterDetail = new Regex(@"^\s*[(\[]?\s*(?:(?:카테터\s*|삽입\s*)?(?:종류|위치|부위|깊이|길이|규격|크기|직경|삽입일|고정\s*상태)(?:\s*[:：=]|\s+(?=\S))|(?:(?:lt|rt|left|right)\.?\s*)?(?:internal\s+|external\s+)?(?:jugular|subclavian|femoral|radial|brachial|IJV?)\b)", Options);
         private static readonly Regex RenalContext = new Regex(@"신기능|신장|소변\s*량|투석|(?<![a-z])(?:HD|CRRT)(?![a-z])", Options);
         private static readonly Regex AcutePainHeading = new Regex(@"^\s*[\[<(]*\s*급성\s*통증\s*[\]>)]*\s*[.。]?\s*$");
@@ -58,6 +63,36 @@ namespace HisNursing
         private static readonly Regex Removed = new Regex(@"제거(?:함|됨|하였|했|한|[.。]|\s*$)|발관(?:함|됨|[.。]|\s*$)|\b(?:removed|discontinued|extubated)\b", Options);
         private static readonly Regex Maintained = new Regex(@"유지\s*중|유지\s*함|유지\s*됨|적용\s*중|in\s+place|running", Options);
         private static readonly Regex Applied = new Regex(@"삽입(?:함|됨|했)|적용(?:함|됨|했)|\b(?:inserted|started|applied)\b", Options);
+
+        internal static bool HasFallRiskDiagnosis(string body)
+        {
+            bool inDiagnosis = false;
+            bool sawSection = false;
+            foreach (string source in SentenceBoundary.Split(body ?? ""))
+            {
+                string text = source.Trim();
+                if (text.Length == 0) continue;
+                Match heading = Diagnosis.Match(text);
+                if (heading.Success)
+                {
+                    inDiagnosis = true;
+                    sawSection = true;
+                    text = heading.Groups[1].Value;
+                    if (FallRisk.IsMatch(text) && !FallRiskNarrative.IsMatch(text)) return true;
+                    continue;
+                }
+                else if (Assessment.IsMatch(text) || Intervention.IsMatch(text))
+                {
+                    inDiagnosis = false;
+                    sawSection = true;
+                    continue;
+                }
+                // The flattened BESTCare view presents these diagnosis titles as standalone sentences.
+                if ((!sawSection || inDiagnosis) && BareFallRiskDiagnosis.IsMatch(text)) return true;
+                if (inDiagnosis && RelatedFallRiskDiagnosis.IsMatch(text) && !FallRiskNarrative.IsMatch(text)) return true;
+            }
+            return false;
+        }
 
         internal static IEnumerable<Classification> Classify(string body)
         {
