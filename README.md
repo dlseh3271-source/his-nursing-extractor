@@ -11,6 +11,8 @@ BESTCare 2.0에 현재 선택된 환자의 간호일지를 지정한 작성 날�
 
 프로그램은 열린 HIS 목록에서 양 끝 날짜를 포함해 추출합니다. 작성 날짜를 읽을 수 없는 항목은 건수로 표시합니다. 현재 조회 목록에 없었던 일지는 HIS에서 조회 기간을 넓힌 뒤 다시 추출해야 합니다.
 
+v0.2.6 소스부터 EXE를 시작하면 Windows UAC 관리자 권한 승인 창이 표시됩니다. 병원이 허용한 관리자 권한으로만 승인하며 보안 정책을 변경하지 않습니다. 기존 배포 EXE에는 새 매니페스트가 아직 반영되지 않았습니다.
+
 실행에는 Windows와 .NET Framework 4.8이 필요합니다. 개발용 `scripts/build.ps1`은 GUI EXE를 빌드하고 합성 데이터 테스트를 실행합니다.
 
 다른 Windows PC에서는 비공개 저장소에 로그인해 [최신 EXE](release/HIS%20Nursing%20Extractor.exe)를 받거나, 저장소를 내려받은 뒤 `release/HIS Nursing Extractor.exe`를 엽니다. 새 배포본을 준비할 때는 `scripts/build.ps1 -PrepareRelease`를 사용합니다.
