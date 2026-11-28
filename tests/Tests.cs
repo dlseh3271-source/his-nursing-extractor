@@ -110,7 +110,7 @@ namespace HisNursing
                 "간호진단: 조직관류저하: 신장\nCRRT 예정", "E-tube ID 7.5, cuff pressure 22.",
                 "간호사정: redness 있음", "PICC 삽입함.", "약물 투여 및 교육함." };
             for (int i = 0; i < examples.Length; i++)
-                Assert(Classifier.Classify(examples[i]).All(c => c.Category == i), "primary category " + (i + 1));
+                Assert(Classifier.Classify(examples[i]).All(c => c.Category == (i == 10 ? Classifier.OtherCategory : i)), "primary category " + (i + 1));
             Assert(Classifier.Classify("PCA 적용하지 않음").Single().State == "부정 표현", "negation");
             Assert(Classifier.Classify("Foley catheter 제거함").Single().State == "제거 표현", "removal");
             Assert(Classifier.Classify("JP drain 유지 중").Single().State == "유지 표현", "maintenance");
@@ -124,7 +124,7 @@ namespace HisNursing
             Assert(Classifier.Classify("기관내관유지중임 7").Single().Category == 7, "Korean ETT wording");
             foreach (string tube in new[] { "percutaneous drainage", "JP drain", "Hemovac" })
                 Assert(Classifier.Classify(tube + " 유지 중").Single().Category == 5, "drain " + tube);
-            Assert(Classifier.Classify("urine drainage").Single().Category == 10, "generic drainage is not automatically a surgical drain");
+            Assert(Classifier.Classify("urine drainage").Single().Category == Classifier.OtherCategory, "generic drainage is not automatically a surgical drain");
             Assert(Classifier.Classify("급성통증. 무통주사 clamping 함.").Any(x => x.Category == 1 && x.Text.Contains("clamping")),
                 "recorded pain-pump clamp");
             Assert(Classifier.Classify("간호사정: patient-controlled analgesia 유지 중. 간호행위: clamping 함.")
@@ -139,7 +139,7 @@ namespace HisNursing
                 "catheter type and site can follow in separate fragments");
             Assert(Classifier.Classify("jugular 피부 확인.").All(x => x.Category != 9), "site alone does not imply a catheter");
             var medications = Classifier.Classify("처방에 의해 항생제를 투여함. 산소 공급 중 nebulizer 시행함 (약제: 예시). 수액 투여함.").ToArray();
-            Assert(medications.Count(x => x.Category == 10 && x.MedicationAdministration) == 3 &&
+            Assert(medications.Count(x => x.Category == Classifier.OtherCategory && x.MedicationAdministration) == 3 &&
                 medications.Any(x => x.Category == 3), "antibiotic, nebulizer and fluids stay visible in Other alongside respiratory classification");
             Assert(Classifier.Classify("네뷸라이저 시행 예정. 산소 투여함. 항생제 투여하지 않음.").All(x => !x.MedicationAdministration),
                 "scheduled or held medication and oxygen alone are not medication administrations");
@@ -150,7 +150,7 @@ namespace HisNursing
             Assert(Classifier.Classify("crust생김").Single().Category == 8, "compact mixed Korean and English finding");
             Assert(Classifier.Classify("PICC").Single().State == "", "unspecified state");
             Assert(Classifier.Classify("Pupil 3/3 mm, GCS 4/T/4.").Single().Text.EndsWith("4/T/4.", StringComparison.Ordinal), "score unchanged");
-            Assert(Classifier.Classify("간호진단: 감염위험\n소변량 확인함").Last().Category == 10, "renal diagnosis required");
+            Assert(Classifier.Classify("간호진단: 감염위험\n소변량 확인함").Last().Category == Classifier.OtherCategory, "renal diagnosis required");
             Assert(Classifier.Classify("간호진단: 조직관류저하: 신장\nCRRT 시행").Last().Diagnosis == "조직관류저하: 신장", "diagnosis retained");
             var mixed = Classifier.Classify("Ventilator FiO2 35% 및 ETT 7.5 유지").ToArray();
             Assert(mixed.Length == 2 && mixed[0].Category == 3 && mixed[1].Category == 7 &&
@@ -182,13 +182,35 @@ namespace HisNursing
                 Classifier.Classify("빛반사 평가함. 사지근력평가함.").Count() == 2,
                 "bare reflex and strength phrases stay in neurological category");
             var pain = Classifier.Classify("급성통증. 진통제의 효과를 확인함. 진통제의 부작용이 있는지 확인함. bed ridden 상태임.").ToArray();
-            Assert(pain.Length == 3 && pain.All(x => x.Category == 10), "pain heading, analgesic effect and adverse effects retained");
+            Assert(pain.Length == 3 && pain.All(x => x.Category == Classifier.PainCategory), "pain heading, analgesic effect and adverse effects retained");
             Assert(Classifier.Classify("artery line 유지 중 (위치: 예시).").Single().Category == 9, "artery line maintenance retained");
             Assert(Classifier.Classify("의식수준 변화 관찰함. GCS 3/T/5. 검사실 보냄.").Count() == 2,
                 "routine filter must not drop adjacent findings or events");
             Assert(Classifier.Classify("동공크기 확인함 (예시: 3/3 mm).").Any(x => x.Category == 2),
                 "pupil measurement with actual values is not generic boilerplate");
             Assert(Classifier.HasFallRiskDiagnosis("낙상위험. 침대 난간을 올려줌."), "filter does not change regular note detection");
+
+            foreach (string phrase in new[] { "조직관류저하:뇌.", "Glasgow Coma Scale 측정함.",
+                "Chlorhexidine gargle해줌.", "침상안정 중임.", "C-reactive protein 검사결과 확인함.",
+                "움직임 제한됨.", "젖은 기저귀를 갈아줌.", "욕창 위험요인이 있는지 확인함." })
+                Assert(!Classifier.Classify(phrase).Any(), "additional routine omission");
+            var movement = Classifier.Classify("급성통증. 혈관조영실로 보냄. B-CT에서 돌아옴. 희망관 CT실로 이동함.").ToArray();
+            Assert(movement.Count(x => x.PatientMovement && x.Category == Classifier.OtherCategory) == 3,
+                "patient movement belongs to Other even in pain context");
+            Assert(!Classifier.IsPatientMovement("검체를 검사실로 보냄."), "specimen is not patient movement");
+            string timed = Workbook.CategoryLines(movement.Where(x => x.PatientMovement).Take(1),
+                new DateTime(2026, 11, 2, 10, 31, 42)).Single();
+            Assert(timed.StartsWith("[작성 2026-11-02 10:31:42] "), "movement uses exact chart timestamp including recorded seconds");
+            Assert(Classifier.Categories[Classifier.PainCategory] == "급성통증" &&
+                Classifier.Categories[Classifier.OtherCategory] == "기타 간호기록", "pain and Other order");
+            var painBlock = Classifier.Classify("급성통증. 진통제 투여함. 통증 재평가함. 안위를 제공함. 비효율적 기도청결. 항생제 투여함.").ToArray();
+            Assert(painBlock.Any(x => x.Category == Classifier.PainCategory && x.MedicationAdministration && x.Text.Contains("진통제")) &&
+                painBlock.Any(x => x.Category == Classifier.PainCategory && x.Text.Contains("안위")) &&
+                painBlock.Any(x => x.Category == Classifier.OtherCategory && x.Text.Contains("항생제")) &&
+                !painBlock.Any(x => x.Category == Classifier.PainCategory && x.Text.Contains("항생제")),
+                "pain block stops at next diagnosis and routes medication and interventions");
+            Assert(Classifier.Classify("GCS 4/T/5.").Single().Category == 2, "retain actual GCS value");
+
 
             foreach (int category in new[] { 0, 1, 3, 4, 5, 7, 9 })
             {

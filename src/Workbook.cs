@@ -175,7 +175,7 @@ namespace HisNursing
                 for (int category = 0; category < Classifier.Categories.Length; category++)
                 {
                     var lines = notes.Select(note => note == null ? new string[0] :
-                        CategoryLines(note.Classifications.Where(x => x.Category == category)).ToArray()).ToArray();
+                        CategoryLines(note.Classifications.Where(x => x.Category == category), note.Note.Stamp).ToArray()).ToArray();
                     int rows = Math.Max(1, lines.Max(shift => shift.Length));
                     for (int row = 0; row < rows; row++)
                     {
@@ -200,7 +200,7 @@ namespace HisNursing
                     foreach (var group in note.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
                     {
                         cells.Add(new SummaryCell(CategoryHeading(group.Key), CategoryStyle));
-                        cells.AddRange(CategoryLines(group).Select(text => new SummaryCell(text, 0)));
+                        cells.AddRange(CategoryLines(group, note.Note.Stamp).Select(text => new SummaryCell(text, 0)));
                     }
                 }
                 return cells;
@@ -223,9 +223,11 @@ namespace HisNursing
 
         private static string CategoryHeading(int category) { return (category + 1) + ". " + Classifier.Categories[category]; }
 
-        private static IEnumerable<string> CategoryLines(IEnumerable<Classification> classifications)
+        internal static IEnumerable<string> CategoryLines(IEnumerable<Classification> classifications, DateTime stamp)
         {
-            return classifications.OrderByDescending(x => x.MedicationAdministration).SelectMany(x => SummarySegments(x.Text.Trim()));
+            return classifications.OrderByDescending(x => x.MedicationAdministration).SelectMany(x =>
+                SummarySegments((x.PatientMovement ? "[작성 " + stamp.ToString(
+                    stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "] " : "") + x.Text.Trim()));
         }
 
         private static IEnumerable<string> SummarySegments(string text)
