@@ -23,15 +23,9 @@ namespace HisNursing
 
     internal sealed class MainWindow : Window
     {
-        private readonly TextBox patient = new TextBox(), encounter = new TextBox(), expected = new TextBox();
+        private readonly TextBox patient = new TextBox();
         private readonly TextBox folder = new TextBox { IsReadOnly = true };
-        private readonly TextBox patientId = new TextBox(), encounterId = new TextBox(), listId = new TextBox();
-        private readonly DatePicker date = new DatePicker { Language = System.Windows.Markup.XmlLanguage.GetLanguage("ko-KR") };
-        private readonly CheckBox dateConfirmed = new CheckBox
-        {
-            Content = "HIS 조회 기간에 대상 날짜가 포함되어 있습니다.",
-            Margin = new Thickness(182, 4, 0, 7)
-        };
+        private readonly DatePicker start = DateField(), end = DateField();
         private readonly TextBlock status = new TextBlock();
         private readonly Button check, export, cancel, openFolder, selectFolder;
         private readonly ProgressBar progress = new ProgressBar { Height = 5, Margin = new Thickness(0, 14, 0, 8) };
@@ -41,9 +35,9 @@ namespace HisNursing
 
         internal MainWindow()
         {
-            Title = "HIS Nursing Extractor";
+            Title = "HIS Nursing Extractor 0.2.0";
             Width = 790;
-            Height = 720;
+            Height = 555;
             MinWidth = 590;
             MinHeight = 460;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -62,24 +56,14 @@ namespace HisNursing
             fields.Children.Add(TitleText("추출 설정"));
             fields.Children.Add(new TextBlock
             {
-                Text = "HIS에서 현재 환자의 입원 수진과 간호일지를 열고, 화면의 환자 등록번호와 수진 표시값을 입력하세요.",
+                Text = "HIS에서 현재 환자의 간호일지를 열고 조회 기간을 맞춰 주세요. 앱은 그 목록에서 아래 기간의 일지를 저장합니다.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 9), Foreground = Brush("#4B5D73")
             });
             Labeled(fields, "현재 환자 등록번호", patient, 32);
-            Labeled(fields, "현재 입원 수진", encounter, 100);
-            Labeled(fields, "대상 날짜", date, 0);
-            fields.Children.Add(dateConfirmed);
-            Labeled(fields, "HIS 확인 건수 (선택)", expected, 5);
+            Labeled(fields, "시작일", start, 0);
+            Labeled(fields, "종료일", end, 0);
             selectFolder = Action("선택…", false, SelectFolder);
             Labeled(fields, "결과 저장 폴더", folder, 0, selectFolder);
-
-            var advanced = new Expander { Header = "HIS 화면 식별 설정", Margin = new Thickness(0, 12, 0, 0) };
-            var identifiers = new StackPanel { Margin = new Thickness(0, 7, 0, 0) };
-            Labeled(identifiers, "환자 표시 AutomationId", patientId, 150);
-            Labeled(identifiers, "수진 표시 AutomationId", encounterId, 150);
-            Labeled(identifiers, "기록 목록 AutomationId", listId, 150);
-            advanced.Content = identifiers;
-            fields.Children.Add(advanced);
 
             var activity = Card(body);
             activity.Children.Add(TitleText("진행 상황"));
@@ -108,8 +92,9 @@ namespace HisNursing
 
         private async Task Connect()
         {
+            string registration = patient.Text.Trim();
             SetBusy(true);
-            try { status.Text = await Task.Run((Func<string>)HisReader.Connection); }
+            try { status.Text = await Task.Run(() => HisReader.Connection(registration)); }
             catch (Exception) { status.Text = "HIS 창 접근 중 오류가 발생했습니다."; }
             finally { SetBusy(false); }
         }
@@ -129,7 +114,7 @@ namespace HisNursing
             active = new CancellationTokenSource();
             var token = active.Token;
             SetBusy(true);
-            status.Text = "현재 환자와 수진을 확인하고 간호일지 목록을 읽고 있습니다.";
+            status.Text = "HIS 화면의 환자 등록번호를 대조한 뒤 간호일지 목록을 읽고 있습니다.";
             try
             {
                 Capture capture = await Task.Run(() => HisReader.Read(options, token), token);
@@ -142,8 +127,9 @@ namespace HisNursing
                     return Workbook.Save(destination, capture);
                 }, token);
                 status.Text = string.Format(CultureInfo.CurrentCulture,
-                    "{0} · 대상 날짜 {1:yyyy-MM-dd} · 일지 {2}건 · 파싱 확인 {3}건 · 화면 읽기 {4:F2}초",
-                    capture.Status, capture.Date, capture.Notes.Count, capture.Unparsed.Count, capture.Elapsed.TotalSeconds);
+                    "{0} · {1:yyyy-MM-dd} ~ {2:yyyy-MM-dd} · 일지 {3}건 · 확인 필요 {4}건 · 화면 읽기 {5:F1}초",
+                    capture.Status, capture.StartDate, capture.EndDate, capture.Notes.Count,
+                    capture.Unparsed.Count + capture.UnknownDates, capture.Elapsed.TotalSeconds);
             }
             catch (OperationCanceledException) { status.Text = "추출을 중지했습니다."; }
             catch (CaptureException e) { status.Text = e.Message; }
@@ -157,22 +143,17 @@ namespace HisNursing
 
         private CaptureOptions Options()
         {
-            if (string.IsNullOrWhiteSpace(patient.Text) || string.IsNullOrWhiteSpace(encounter.Text) || !date.SelectedDate.HasValue)
-                throw new CaptureException("환자 등록번호, 입원 수진 및 대상 날짜를 입력하세요.");
-            if (dateConfirmed.IsChecked != true)
-                throw new CaptureException("HIS 조회 기간을 확인하고 대상 날짜 포함 여부를 표시하세요.");
-            int? count = null;
-            if (!string.IsNullOrWhiteSpace(expected.Text))
-            {
-                int value;
-                if (!int.TryParse(expected.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out value) || value > 10000)
-                    throw new CaptureException("HIS 확인 건수는 0~10000 사이의 숫자로 입력하세요.");
-                count = value;
-            }
-            return new CaptureOptions {
-                Patient = patient.Text.Trim(), Encounter = encounter.Text.Trim(), Date = date.SelectedDate.Value,
-                PatientId = patientId.Text.Trim(), EncounterId = encounterId.Text.Trim(), ListId = listId.Text.Trim(), Expected = count
-            };
+            string registration = patient.Text.Trim();
+            if (registration.Length == 0 || !System.Text.RegularExpressions.Regex.IsMatch(registration, @"\A[0-9]+\z"))
+                throw new CaptureException("HIS에 표시된 환자 등록번호를 앞자리 0까지 입력하세요.");
+            if (!start.SelectedDate.HasValue || !end.SelectedDate.HasValue)
+                throw new CaptureException("시작일과 종료일을 선택하세요.");
+            return new CaptureOptions(registration, start.SelectedDate.Value, end.SelectedDate.Value);
+        }
+
+        private static DatePicker DateField()
+        {
+            return new DatePicker { Language = System.Windows.Markup.XmlLanguage.GetLanguage("ko-KR"), SelectedDate = DateTime.Today };
         }
 
         private void SelectFolder(object sender, RoutedEventArgs args)
@@ -203,9 +184,7 @@ namespace HisNursing
         {
             progress.IsIndeterminate = busy;
             check.IsEnabled = export.IsEnabled = selectFolder.IsEnabled = !busy;
-            patient.IsEnabled = encounter.IsEnabled = date.IsEnabled = expected.IsEnabled = !busy;
-            dateConfirmed.IsEnabled = !busy;
-            patientId.IsEnabled = encounterId.IsEnabled = listId.IsEnabled = !busy;
+            patient.IsEnabled = start.IsEnabled = end.IsEnabled = !busy;
             openFolder.IsEnabled = !busy && currentResult != null;
             cancel.IsEnabled = busy && active != null;
         }

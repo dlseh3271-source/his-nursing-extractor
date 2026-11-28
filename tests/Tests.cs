@@ -22,6 +22,7 @@ namespace HisNursing
                     return 0;
                 }
                 ParseNotes();
+                VerifyDateRangeAndRegistration();
                 ClassifyNotes();
                 WriteWorkbook();
                 Console.WriteLine("PASS {0} assertions", assertions);
@@ -58,11 +59,31 @@ namespace HisNursing
             Assert(NoteParser.Parse(new[] { "2026-02-30 22:30", "가상", "가상병동", "기타" }) == null, "invalid calendar date");
             Assert(NoteParser.Parse(new[] { "2026-02-20 25:00", "가상", "가상병동", "기타" }) == null, "invalid time");
             Assert(NoteParser.Parse(new[] { "2026-02-20 05:00", "", "가상병동", "기타" }) == null, "missing author");
+            var bestCare = NoteParser.Parse(new[] { "2026-02-20 05:00", "응급", "가상간호사", "예시병동", "예시 제목", "본문" });
+            Assert(bestCare != null && bestCare.Author == "가상간호사" && bestCare.Unit == "예시병동" &&
+                bestCare.Body == "예시 제목\n본문" && bestCare.ElementText.Contains("\n응급\n"), "BESTCare visit label does not shift author or body");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 0, 0, 0)) == 0, "midnight retains date and stays Night");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 6, 59, 59)) == 0, "end of Night");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 7, 0, 0)) == 1, "Day begins 07:00");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 15, 0, 0)) == 2, "Evening begins 15:00");
             Assert(Classifier.Shift(new DateTime(2026, 1, 2, 22, 30, 0)) == 0, "Night begins 22:30");
+        }
+
+        private static void VerifyDateRangeAndRegistration()
+        {
+            var date = new DateTime(2026, 11, 2);
+            var range = new CaptureOptions("00123456", date, date.AddDays(2));
+            Assert(range.Includes(date) && range.Includes(date.AddDays(2).AddHours(23)), "both calendar days are inclusive");
+            Assert(!range.Includes(date.AddTicks(-1)) && !range.Includes(date.AddDays(3)), "exclude outside the selected range");
+            var single = new CaptureOptions("00123456", date, date);
+            Assert(single.Includes(date.AddHours(23)) && !single.Includes(date.AddDays(1)), "equal dates select one calendar day");
+            bool reversed = false;
+            try { new CaptureOptions("00123456", date.AddDays(1), date); }
+            catch (CaptureException) { reversed = true; }
+            Assert(reversed, "reject a reversed period");
+            Assert(HisReader.ReadRegistration("가상 환자 [ 예시 / 00123456 ]") == range.Patient, "registration retains leading zeroes");
+            Assert(HisReader.ReadRegistration("2026년") == null, "reject unrelated title");
+            Assert(HisReader.ReadRegistration("가상 환자 [ 예시 / 00123456 ] 추가 00012345") == null, "require the title's registration slot");
         }
 
         private static void ClassifyNotes()
@@ -105,19 +126,20 @@ namespace HisNursing
             try
             {
                 DateTime date = new DateTime(2026, 11, 2);
-                var capture = new Capture { Patient = "0012345", Encounter = "가상 수진", Date = date,
-                    Expected = 2, ElementCount = 2, FullListEnumerated = true, Elapsed = TimeSpan.FromMilliseconds(1200) };
+                var capture = new Capture { Patient = "0012345", StartDate = date, EndDate = date.AddDays(1),
+                    ElementCount = 2, FullListEnumerated = true, Elapsed = TimeSpan.FromMilliseconds(1200) };
                 string shortBody = "=  가상 텍스트 _x000D_\r\nPupil 3/3 mm. GCS 4/T/4. ";
                 string longBody = new string('가', 33000) + "🥼";
                 capture.Notes.Add(new Note { Id = "N000001", Stamp = date.AddHours(15), Author = "가상A", Unit = "예시", Body = shortBody });
                 capture.Notes.Add(new Note { Id = "N000002", Stamp = date.AddHours(15), Author = "가상B", Unit = "예시", Body = longBody });
-                Assert(capture.Status == "추출완료", "reconciled extraction status");
-                Assert(new Capture { Expected = 0, FullListEnumerated = true }.Status == "일지없음 확인", "confirmed empty list");
-                Assert(new Capture { Expected = 0 }.Status == "부분추출", "unknown list is not confirmed empty");
-                capture.Unparsed.Add("가상 파싱 실패 원문");
+                Assert(capture.Status == "현재 목록에서 추출 완료", "complete extraction from the loaded list");
+                Assert(new Capture { FullListEnumerated = true }.Status == "현재 목록에 해당 일지 없음", "empty loaded list");
+                Assert(new Capture().Status == "부분추출", "unknown list is not confirmed empty");
+                Assert(new Capture { FullListEnumerated = true, UnknownDates = 1 }.Status == "부분추출", "unknown date downgrades status");
+                capture.Unparsed.Add(new System.Collections.Generic.KeyValuePair<DateTime, string>(date.AddDays(1), "가상 파싱 실패 원문"));
                 Assert(capture.Status == "부분추출", "unparsed item must downgrade status");
                 string file = Workbook.Save(root, capture);
-                Assert(!Directory.GetDirectories(root, ".extracting-*").Any(), "no staging directory after successful write");
+                Assert(!Directory.GetFiles(Path.GetDirectoryName(file), "*.part").Any(), "no partial workbook after successful write");
                 Assert(Directory.GetFiles(Path.GetDirectoryName(file), "*.txt").Any(x => File.ReadAllText(x) == longBody), "oversize body round trips exactly");
                 using (var zip = ZipFile.OpenRead(file))
                 {
@@ -127,12 +149,15 @@ namespace HisNursing
                     var raw = Read(zip, "xl/worksheets/sheet2.xml");
                     var rows = raw.Descendants(s + "row").ToArray();
                     Assert(rows.Length == 4, "same timestamp notes and the unparsed row retained");
-                    var id = rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "B2");
+                    var overview = Read(zip, "xl/worksheets/sheet1.xml");
+                    var id = overview.Descendants(s + "c").Single(x => (string)x.Attribute("r") == "A2");
                     Assert(id.Value == "0012345" && (string)id.Attribute("t") == "inlineStr", "patient id stored as text");
-                    var body = rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "J2");
+                    var body = rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "F2");
                     Assert(body.Value == shortBody.Replace("_x000D_", "_x005F_x000D_").Replace("\r", "_x000D_") &&
                         (string)body.Attribute("t") == "inlineStr" && !raw.Descendants(s + "f").Any(), "exact text escaping and no formula");
-                    Assert(raw.Descendants(s + "hyperlink").Any(x => (string)x.Attribute("ref") == "J3"), "link to complete TXT");
+                    Assert(raw.Descendants(s + "hyperlink").Any(x => (string)x.Attribute("ref") == "F3"), "link to complete TXT");
+                    Assert(rows[3].Elements(s + "c").Single(x => (string)x.Attribute("r") == "A4").Value ==
+                        date.AddDays(1).ToOADate().ToString(CultureInfo.InvariantCulture), "unparsed target day retained");
                     Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
                     var detail = Read(zip, "xl/worksheets/sheet3.xml");
                     Assert(detail.Descendants(s + "t").Any(x => x.Value == "N000001"), "classification links to raw note");

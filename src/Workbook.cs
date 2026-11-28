@@ -21,21 +21,23 @@ namespace HisNursing
         {
             ValidateFolder(root);
             var runId = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 10);
-            string staging = Path.Combine(root, ".extracting-" + runId);
             string destination = Path.Combine(root, "간호일지-" + runId);
-            Directory.CreateDirectory(staging);
+            const string pendingName = ".pending.xlsx.part";
+            string final = Path.Combine(destination, "간호일지.xlsx");
+            Directory.CreateDirectory(destination);
+            bool committed = false;
             try
             {
-                string fileName = "간호일지.xlsx";
-                Write(staging, fileName, capture);
-                Directory.Move(staging, destination);
-                return Path.Combine(destination, fileName);
+                Write(destination, pendingName, capture);
+                File.Move(Path.Combine(destination, pendingName), final);
+                committed = true;
+                return final;
             }
             finally
             {
-                if (Directory.Exists(staging))
+                if (!committed)
                 {
-                    try { Directory.Delete(staging, true); }
+                    try { Directory.Delete(destination, true); }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
@@ -65,13 +67,13 @@ namespace HisNursing
             }).ToArray();
 
             var summary = new Sheet(directory, "summary", new[] { 31, 55, 55, 55 }, 4, 0);
-            var raw = new Sheet(directory, "raw", new[] { 15, 17, 25, 15, 15, 13, 19, 24, 14, 74, 14, 74 }, 1, 1);
-            var detail = new Sheet(directory, "detail", new[] { 17, 15, 15, 13, 18, 28, 32, 65, 62, 18, 18, 14 }, 1, 1);
-            var results = new Sheet(directory, "results", new[] { 16, 17, 15, 16, 15, 16, 20, 18, 15, 67, 17, 20 }, 1, 1);
+            var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 14, 74 }, 1, 1);
+            var detail = new Sheet(directory, "detail", new[] { 15, 13, 18, 28, 32, 65, 18, 18, 14 }, 1, 1);
+            var results = new Sheet(directory, "results", new[] { 17, 15, 15, 16, 15, 16, 30, 18, 15, 72, 17, 20, 20 }, 1, 1);
 
-            summary.Header("환자 등록번호", "대상 날짜", "원본 행 번호", "추출 일지 수");
-            summary.Row(0, capture.Patient, capture.Date, "현재 환자 직접 추출", capture.Notes.Count);
-            summary.Row(0, "추출 상태", capture.Status, "입원 수진", capture.Encounter);
+            summary.Header("환자 등록번호", "시작일", "종료일", "추출 일지 수");
+            summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, capture.Notes.Count);
+            summary.Row(0, "추출 상태", capture.Status, "", "");
             summary.Header("항목", "Night (22:30~익일 07:00)", "Day (07:00~15:00)", "Evening (15:00~22:30)");
             for (int category = 0; category < Classifier.Categories.Length; category++)
             {
@@ -89,38 +91,35 @@ namespace HisNursing
                 summary.Row(0, cells);
             }
 
-            raw.Header("원본 행 번호", "환자 등록번호", "입원 수진", "대상 날짜", "기록 날짜",
-                "기록시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "일지 ID", "UIA 항목 전체 텍스트");
-            detail.Header("환자 등록번호", "대상 날짜", "작성 날짜", "작성시간", "작성자", "원래 간호진단",
-                "분류 항목", "추출 내용", "원문", "분류 확인 필요", "상태 표현", "일지 ID");
+            raw.Header("작성 날짜", "작성시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "일지 ID", "UIA 항목 전체 텍스트");
+            detail.Header("작성 날짜", "작성시간", "작성자", "원래 간호진단",
+                "분류 항목", "원문", "분류 확인 필요", "상태 표현", "일지 ID");
             foreach (var entry in all)
             {
                 Note note = entry.Note;
                 string time = note.Stamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-                raw.Row(0, "", capture.Patient, capture.Encounter, capture.Date, note.Stamp.Date,
-                    time, note.Author, note.Unit, note.Regular ? "정규" : "기타", note.Body, note.Id, note.ElementText);
+                raw.Row(0, note.Stamp.Date, time, note.Author, note.Unit, note.Regular ? "정규" : "기타", note.Body, note.Id, note.ElementText);
                 foreach (var item in entry.Classifications)
                     detail.Row(item.Review || item.State == "상태 표현 확인 필요" ? 5 : 0,
-                        capture.Patient, capture.Date, note.Stamp.Date, time, note.Author, item.Diagnosis,
-                        (item.Category + 1) + ". " + Classifier.Categories[item.Category], item.Text, item.Text,
+                        note.Stamp.Date, time, note.Author, item.Diagnosis,
+                        (item.Category + 1) + ". " + Classifier.Categories[item.Category], item.Text,
                         item.Review || item.State == "상태 표현 확인 필요" ? "확인 필요" : "", item.State, note.Id);
             }
             for (int i = 0; i < capture.Unparsed.Count; i++)
-                raw.Row(5, "", capture.Patient, capture.Encounter, capture.Date, null,
-                    "", "", "", "파싱 확인 필요", capture.Unparsed[i], "U" + (i + 1).ToString("D6", CultureInfo.InvariantCulture));
+                raw.Row(5, capture.Unparsed[i].Key, "", "", "", "파싱 확인 필요",
+                    capture.Unparsed[i].Value, "U" + (i + 1).ToString("D6", CultureInfo.InvariantCulture), null);
 
-            results.Header("원본 행 번호", "환자 등록번호", "대상 날짜", "추출 일지 수", "정규일지 수", "이벤트 및 기타",
-                "추출 상태", "분류 확인 필요", "처리시간 (초)", "확인 사항", "확인한 목록 요소", "파싱 확인 필요");
+            results.Header("환자 등록번호", "시작일", "종료일", "추출 일지 수", "정규일지 수", "이벤트 및 기타",
+                "추출 상태", "분류 확인 필요", "처리시간 (초)", "확인 사항", "확인한 목록 요소", "파싱 확인 필요", "날짜 확인 필요");
             int regular = capture.Notes.Count(x => x.Regular);
-            var issues = new List<string>();
+            var issues = new List<string> { "HIS에서 조회해 둔 현재 목록을 기준으로 추출했습니다." };
             if (!capture.FullListEnumerated) issues.Add("전체 목록 열거를 확인하지 못했습니다.");
-            if (!capture.Expected.HasValue) issues.Add("HIS에서 확인한 대상 날짜 건수가 입력되지 않았습니다.");
-            else if (capture.Expected.Value != capture.Notes.Count) issues.Add("HIS 확인 건수와 파싱한 대상 날짜 건수가 다릅니다.");
-            if (capture.Unparsed.Count != 0) issues.Add("날짜 또는 필드를 식별하지 못한 일지는 원문 탭에 표시했습니다.");
-            results.Row(capture.Complete ? 0 : 5, "", capture.Patient, capture.Date, capture.Notes.Count, regular,
+            if (capture.UnknownDates != 0) issues.Add("작성 날짜를 확인하지 못한 항목은 건수에 표시했습니다.");
+            if (capture.Unparsed.Count != 0) issues.Add("기간 내 작성자 또는 본문을 분리하지 못한 항목은 원문 탭에 표시했습니다.");
+            results.Row(capture.Complete ? 0 : 5, capture.Patient, capture.StartDate, capture.EndDate, capture.Notes.Count, regular,
                 capture.Notes.Count - regular, capture.Status,
                 all.Sum(x => x.Classifications.Count(c => c.Review || c.State == "상태 표현 확인 필요")),
-                Math.Round(capture.Elapsed.TotalSeconds, 3), string.Join(" ", issues), capture.ElementCount, capture.Unparsed.Count);
+                Math.Round(capture.Elapsed.TotalSeconds, 3), string.Join(" ", issues), capture.ElementCount, capture.Unparsed.Count, capture.UnknownDates);
 
             using (var stream = new FileStream(Path.Combine(directory, fileName), FileMode.CreateNew))
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
