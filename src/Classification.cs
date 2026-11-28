@@ -72,7 +72,7 @@ namespace HisNursing
         // Suppress only the requested routine wording in the derived views.
         // The original Note.Body / ElementText are never edited.
         private static readonly Regex RoutineDiagnosis = new Regex(
-            @"^(?:감염위험(?:성)?|피부손상(?:위험(?:성)?)?|낙상위험(?:성)?|조직관류저하[:：]뇌)$", Options);
+            @"^(?:감염위험(?:성)?|피부손상(?:위험(?:성)?)?|낙상위험(?:성)?|조직관류저하[:：]뇌|비효율적기도청결|비효과적기도청결|장폐색증?위험(?:성)?|출혈위험(?:성)?)$", Options);
         private static readonly Regex RoutineWithoutResult = new Regex(
             @"^(?:의식수준(?:을)?사정함|의식수준(?:의)?변화(?:가있는지)?관찰함|동공크기(?:를)?확인함|감염증상(?:이있는지)?확인함|bedridden상태임|시트(?:의)?주름(?:을)?펴줌|시트(?:를)?이용하여환자(?:를)?들어옮겨줌|욕창(?:을)?사정함|침대에발뒤꿈치(?:가)?닿지않게해줌|이동시팔꿈치(?:나|와|및)발꿈치(?:가)?끌리지않도록함|피부상태(?:를)?관찰함|피부(?:를)?깨끗하게해줌|욕창예방용매트리스(?:를)?적용해줌|엉덩이에바람통하게해줌|낙상고위험팔찌(?:를)?착용해줌|안전간호(?:를)?제공함|안전한환경(?:을)?제공함|침대난간(?:을)?올려줌|낙상위험(?:도)?(?:을)?(?:사정|평가|확인)함|glasgowcomascale(?:를)?측정함|chlorhexidinegargle(?:을)?해줌|침상안정중임|움직임(?:이)?제한됨|젖은기저귀(?:를)?갈아줌|욕창위험요인(?:이있는지)?확인함)$", Options);
         private static readonly Regex RoutineWithRequestedDetails = new Regex(
@@ -97,6 +97,10 @@ namespace HisNursing
                 (MovementPlace.IsMatch(text) || Regex.IsMatch(text, @"환자.{0,40}(?:보냄|이송|이동)|(?:검사|수술).{0,30}(?:보냄|돌아\s*옴|복귀)|돌아\s*옴|귀실", Options));
         }
 
+        // Requested boilerplate only: actual numeric findings and different event text remain visible.
+        private static readonly Regex AdditionalRoutineWithoutResult = new Regex(
+            @"^(?:가래있음|비효율적기도청결|tidalvolume확인함|suction시행함|secretion양상관찰함|폐음청진함|호흡수를측정함|호흡양상관찰함|흉부물리요법시행함|ABGA검사결과확인함|흉부X-ray영상확인함|욕창dressing함|젖은시트를갈아줌|젖은환의를갈아줌|장루가지고있음|장루통해gasout됨|장폐색증위험|장루주위피부상태관찰함|장루관찰함|장루합병증이있는지확인함|복부X-ray영상확인함|복부팽만감이있는지확인함|수술상처dressing상태임|출혈위험|활력징후측정함|출혈증상이있는지확인함|수술상처출혈이있는지확인함|배액량측정함|배액양상확인함|completebloodcount검사결과확인함|coagulationpanel검사결과확인함|호흡수(?:를)?측정함|호흡양상(?:을)?관찰함|분비물양상(?:을)?관찰함|secretion양상(?:을)?관찰함|흉부물리요법(?:을)?시행함|욕창(?:을)?드레싱함|젖은시트(?:를)?갈아줌|젖은환의(?:를)?갈아줌|장루(?:를)?가지고있음|장루(?:를)?통해gasout됨|장루주위피부상태(?:를)?관찰함|장루(?:를)?관찰함|장루합병증(?:이)?있는지확인함|복부팽만감(?:이)?있는지확인함|수술상처드레싱상태임|활력징후(?:를)?측정함|출혈증상(?:이)?있는지확인함|수술상처출혈(?:이)?있는지확인함|배액량(?:을)?측정함|배액양상(?:을)?확인함|(?:흉부|복부)x[-‐–]?ray영상(?:을)?확인함)$", Options);
+
         private static string CompactRoutineText(string text)
         {
             return Regex.Replace((text ?? "").Trim().TrimEnd('.', '。', '!', '?'), @"\s+", "");
@@ -106,7 +110,8 @@ namespace HisNursing
         {
             string compact = CompactRoutineText(text);
             return RoutineDiagnosis.IsMatch(compact) || RoutineWithoutResult.IsMatch(compact) ||
-                RoutineWithRequestedDetails.IsMatch(compact) || RoutineIntracranialCheck.IsMatch(compact);
+                RoutineWithRequestedDetails.IsMatch(compact) || RoutineIntracranialCheck.IsMatch(compact) ||
+                AdditionalRoutineWithoutResult.IsMatch(compact);
         }
 
         internal static bool HasFallRiskDiagnosis(string body)

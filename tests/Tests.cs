@@ -211,6 +211,55 @@ namespace HisNursing
                 "pain block stops at next diagnosis and routes medication and interventions");
             Assert(Classifier.Classify("GCS 4/T/5.").Single().Category == 2, "retain actual GCS value");
 
+            string[] newRoutine = {
+                "가래 있음.",
+                "비효율적기도청결.",
+                "tidal   volume 확인함.",
+                "suction 시행함.",
+                "secretion   양상 관찰함.",
+                "폐음 청진함.",
+                "호흡수를   측정함.",
+                "호흡양상 관찰함.",
+                "흉부 물리요법   시행함.",
+                "ABGA 검사결과 확인함.",
+                "흉부 X-ray   영상 확인함.",
+                "욕창   dressing함.",
+                "젖은 시트를 갈아줌.",
+                "젖은 환의를   갈아줌.",
+                "장루 가지고 있음.",
+                "장루 통해   gas out 됨.",
+                "장폐색증위험.",
+                "장루 주위 피부   상태 관찰함.",
+                "장루 관찰함.",
+                "장루 합병증이   있는지 확인함.",
+                "복부 X-ray 영상 확인함.",
+                "복부 팽만감이   있는지 확인함.",
+                "수술상처   dressing 상태임.",
+                "출혈위험.",
+                "활력징후   측정함.",
+                "출혈 증상이 있는지 확인함.",
+                "수술상처 출혈이   있는지 확인함.",
+                "배액량 측정함.",
+                "배액양상   확인함.",
+                "complete blood   count 검사결과 확인함.",
+                "coagulation   panel 검사결과 확인함."
+            };
+            foreach (string phrase in newRoutine)
+            {
+                Assert(!Classifier.Classify(phrase).Any(), "requested routine phrase omitted");
+                Assert(!Classifier.Classify("간호행위: " + phrase).Any(), "routine phrase with intervention label omitted");
+            }
+            var retained = Classifier.Classify("급성통증. 진통제 투여함. 장폐색증위험. 장루 관찰함. 검사실로 보냄. JP drain 유지 중. Ventilator FiO2 40%.").ToArray();
+            Assert(retained.Any(x => x.Category == Classifier.PainCategory && x.Text.Contains("진통제")) &&
+                retained.Any(x => x.Category == Classifier.OtherCategory && x.PatientMovement) &&
+                retained.Any(x => x.Category == 5 && x.Text.Contains("JP drain")) &&
+                retained.Any(x => x.Category == 3 && x.Text.Contains("FiO2")) &&
+                !retained.Any(x => x.Category == Classifier.PainCategory && x.Text.Contains("장루")),
+                "routine omission retains pain, transfers, actual devices and oxygen");
+            Assert(Classifier.Classify("suction 시행함 (가상 소견: 혈성 분비물).").Any(), "distinct clinical findings preserved");
+            Assert(Classifier.Classify("배액량 측정함 (가상: 25 mL).").Any(), "actual drainage measurement preserved");
+
+
 
             foreach (int category in new[] { 0, 1, 3, 4, 5, 7, 9 })
             {
