@@ -10,6 +10,7 @@ namespace HisNursing
         internal int Category;
         internal string Diagnosis, Text, State;
         internal bool Review;
+        internal bool MedicationAdministration;
     }
 
     internal static class Classifier
@@ -30,20 +31,28 @@ namespace HisNursing
             new Regex(@"percutaneous\s+(?:(?:catheter|pigtail)\s+)?drain(?:age)?|(?<![a-z])(?:JP\s*[- ]?\s*drain(?:age)?|drains?|hemo\s*[- ]?\s*vac|EVD|PCD)(?![a-z])|배액\s*관", Options),
             new Regex(@"(?:신장|신조직|renal).{0,18}(?:조직\s*)?관류|조직\s*관류.{0,20}(?:신장|신조직|renal)", Options),
             new Regex(@"endotracheal\s*tube|(?<![a-z])(?:E[- ]?tube|ETT|intubation|tracheostomy|T[- ]?cannula)(?![a-z])|인공\s*기도|기관\s*(?:내\s*(?:관|튜브)|삽관|절개관)|cuff\s*pressure", Options),
-            new Regex(@"(?<![a-z])(?:erosions?|redness|abrasions?|blisters?|skin\s*tears?)(?![a-z])|미란|발적|찰과상|수포|욕창|피부\s*손상(?!\s*(?:위험|목록|부위))|pressure\s*(?:injur(?:y|ies)|ulcer)", Options),
-            new Regex(@"중심\s*정맥관|말초\s*동맥관|혈관\s*카테터|central\s*line|arterial\s*catheter|(?<![a-z])(?:CVC|PICC|A[- ]?line)(?![a-z])", Options)
+            new Regex(@"(?<![a-z])(?:erosions?|redness|erythema|abrasions?|excoriations?|lacerations?|blisters?|skin\s*(?:tears?|denudation)|wounds?|crust(?:s|ing|ed)?|scabs?|eschar|maceration|fissures?|ecchymosis|bruis(?:e|es|ing))(?![a-z])|미란|발적|홍반|찰과상|열상|피부\s*(?:찢어짐|벗겨짐|균열|박리)|수포|물집|욕창|상처|가피|딱지|짓무름|피부\s*손상(?!\s*(?:위험|목록|부위))|pressure\s*(?:injur(?:y|ies)|ulcer)", Options),
+            new Regex(@"중심\s*정맥\s*관|동맥\s*(?:관|라인|카테터)|혈관\s*카테터|central\s*(?:line|venous\s*catheter)|arterial\s*(?:line|catheter)|(?<![a-z])(?:CVC|PICC|[AC][- ]?line)(?![a-z])", Options)
         };
         private static readonly Regex Diagnosis = new Regex(@"^\s*(?:간호\s*진단|진단)\s*[:：]\s*(.+)$");
         private static readonly Regex Assessment = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*)?사정\s*(?:[:：\]>)]\s*|$)");
         private static readonly Regex Intervention = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*(?:행위|중재|수행|계획|교육|평가)|중재)\s*(?:[:：\]>)]\s*|$)");
-        private static readonly Regex SentenceBoundary = new Regex(@"[\r\n]+|(?<=[.!?。])\s+(?!\d)|(?<![\s\[<])(?=[ \t]*[\[<]?[ \t]*간호\s*(?:진단|사정|행위|중재|수행|계획|교육|평가)\s*[:：\]>])");
+        private static readonly Regex SentenceBoundary = new Regex(@"[\r\n]+|(?<=[.!?。])(?<!\bLt\.)(?<!\bRt\.)(?<!\bNo\.)(?<!\bDr\.)\s+(?!\d)|(?<![\s\[<])(?=[ \t]*[\[<]?[ \t]*간호\s*(?:진단|사정|행위|중재|수행|계획|교육|평가)\s*[:：\]>])", Options);
+        private static readonly Regex CatheterDetail = new Regex(@"^\s*[(\[]?\s*(?:(?:카테터\s*|삽입\s*)?(?:종류|위치|부위|깊이|길이|규격|크기|직경|삽입일|고정\s*상태)(?:\s*[:：=]|\s+(?=\S))|(?:(?:lt|rt|left|right)\.?\s*)?(?:internal\s+|external\s+)?(?:jugular|subclavian|femoral|radial|brachial|IJV?)\b)", Options);
         private static readonly Regex RenalContext = new Regex(@"신기능|신장|소변\s*량|투석|(?<![a-z])(?:HD|CRRT)(?![a-z])", Options);
         private static readonly Regex AcutePainHeading = new Regex(@"^\s*[\[<(]*\s*급성\s*통증\s*[\]>)]*\s*[.。]?\s*$");
         private static readonly Regex AcutePain = new Regex(@"급성\s*통증");
         private static readonly Regex Clamp = new Regex(@"(?<![a-z])clamp(?:ing|ed|s)?(?![a-z])|클램프|클램핑", Options);
-        private static readonly Regex SkinPresent = new Regex(@"있음|있었음|관찰됨|확인됨|\bpresent\b|양성|\(\s*\+\s*\)|(?:부위|위치|크기)\s*[:：]", Options);
+        private static readonly Regex SkinPresent = new Regex(@"있음|있었음|관찰\s*(?:됨|함)|확인됨|생김|생겼|생긴|발생\s*(?:함|됨)|보임|\bpresent\b|양성|\(\s*\+\s*\)", Options);
+        private static readonly Regex SkinLocation = new Regex(@"(?:부위|위치|크기)\s*[:：]", Options);
         private static readonly Regex SkinAbsent = new Regex(@"없음|미관찰|관찰되지|발견되지|\b(?:no|without|absent|negative|none)\b|\(\s*-\s*\)", Options);
-        private static readonly Regex SkinPrevention = new Regex(@"예방|발생\s*위험|관찰\s*(?:예정|계획)|교육|주의|\brisk\b", Options);
+        private static readonly Regex SkinPrevention = new Regex(@"예방|(?:상처|욕창)\s*(?:발생\s*)?위험|발생\s*위험|관찰\s*(?:예정|계획)|교육|주의|\brisk\b", Options);
+        private static readonly Regex SkinCare = new Regex(@"드레싱|소독|\bdressing\b", Options);
+        private static readonly Regex MedicationGiven = new Regex(@"(?:투여|투약|복용)\s*(?:함|했|하였|시행|중임|됨|드림|완료)|\b(?:given|administered|nebulized|nebulised)\b", Options);
+        private static readonly Regex Nebulizer = new Regex(@"네[뷸블]\s*(?:라이[저져]|러이[저져])|(?<![a-z])(?:nebul(?:iz|is)(?:er|ation|ed)|neb)(?![a-z])", Options);
+        private static readonly Regex NebulizerGiven = new Regex(@"시행\s*(?:함|했|하였|됨|중)|실시\s*(?:함|했|하였|됨)|적용\s*(?:함|했|하였|중)|흡입\s*(?:함|했|하였|중)|\b(?:given|administered|nebulized|nebulised)\b", Options);
+        private static readonly Regex MedicationClue = new Regex(@"약물|약제|항생제|진통제|해열제|진정제|수액|주사|\b(?:antibiotic|medication)\b|\d(?:\.\d+)?\s*(?:mg|mcg|µg|g|IU|units|mL)\b", Options);
+        private static readonly Regex MedicationNotGiven = new Regex(@"미\s*(?:투여|투약|시행)|(?:투여|투약|복용|시행|흡입|적용)\s*(?:하지\s*않|안\s*함|예정|계획|교육|보류|금지)|\b(?:held|not\s+given|not\s+administered|not\s+nebulized)\b", Options);
         private static readonly Regex Negated = new Regex(@"미\s*적용|미\s*유지|미\s*삽입|적용\s*(?:하지\s*)?않|없음|not\s+(?:started|applied|in\s+place)|\bno\s+(?:PCA|Foley|drain|restraint)", Options);
         private static readonly Regex Planned = new Regex(@"예정|계획|\bplan(?:ned)?\b", Options);
         private static readonly Regex Removed = new Regex(@"제거(?:함|됨|하였|했|한|[.。]|\s*$)|발관(?:함|됨|[.。]|\s*$)|\b(?:removed|discontinued|extubated)\b", Options);
@@ -55,6 +64,7 @@ namespace HisNursing
             string diagnosis = "";
             int section = 0;
             int position = 0, lastPca = -10, lastAcute = -10;
+            bool catheterContext = false;
             foreach (var source in SentenceBoundary.Split(body))
             {
                 if (string.IsNullOrWhiteSpace(source)) continue;
@@ -68,6 +78,7 @@ namespace HisNursing
                     section = 0;
                     lastPca = -10;
                     lastAcute = AcutePain.IsMatch(diagnosis) ? position : -10;
+                    catheterContext = false;
                 }
                 var assessment = Assessment.Match(trimmed);
                 var intervention = Intervention.Match(trimmed);
@@ -76,6 +87,10 @@ namespace HisNursing
                 var matches = new List<int>();
                 for (int i = 0; i < Rules.Length; i++)
                     if (i != 8 && Rules[i].IsMatch(text)) matches.Add(i);
+                string content = assessment.Success ? trimmed.Substring(assessment.Length) :
+                    intervention.Success ? trimmed.Substring(intervention.Length) : trimmed;
+                if (catheterContext && matches.Count == 0 && CatheterDetail.IsMatch(content)) matches.Add(9);
+                if (content.Length != 0) catheterContext = matches.Contains(9);
                 if (!heading.Success && Rules[6].IsMatch(diagnosis) && RenalContext.IsMatch(text) && !matches.Contains(6))
                     matches.Add(6);
                 if (matches.Contains(1)) lastPca = position;
@@ -83,11 +98,17 @@ namespace HisNursing
                     (position - lastPca <= 2 || position - lastAcute <= 3 || AcutePain.IsMatch(text)) &&
                     !matches.Any(category => category == 4 || category == 5 || category == 7 || category == 9);
                 if (contextualPca) matches.Add(1);
+                bool nebulizer = Nebulizer.IsMatch(text);
+                bool medication = !MedicationNotGiven.IsMatch(text) &&
+                    ((nebulizer && NebulizerGiven.IsMatch(text)) ||
+                    (MedicationGiven.IsMatch(text) && (nebulizer || !matches.Contains(3) || MedicationClue.IsMatch(text))));
                 string[] skin = !heading.Success && section != 2
                     ? ObservedSkin(assessment.Success ? trimmed.Substring(assessment.Length) : text, section == 1).ToArray()
                     : new string[0];
                 bool review = matches.Count + (skin.Length == 0 ? 0 : 1) > 1;
-                if (matches.Count == 0 && skin.Length == 0)
+                if (medication)
+                    yield return new Classification { Category = 10, Text = text, Diagnosis = diagnosis, State = "", MedicationAdministration = true };
+                if (!medication && matches.Count == 0 && skin.Length == 0)
                 {
                     yield return new Classification { Category = 10, Text = text, Diagnosis = diagnosis, State = "",
                         Review = (trimmed.StartsWith("간호진단", StringComparison.Ordinal) && !heading.Success) ||
@@ -115,7 +136,8 @@ namespace HisNursing
                 int end = i + 1 == findings.Count ? text.Length : findings[i + 1].Index;
                 string fragment = text.Substring(start, end - start).Trim(' ', '\t', ',', ';', '·');
                 if (SkinAbsent.IsMatch(fragment) || SkinPrevention.IsMatch(fragment)) continue;
-                if (isAssessment || SkinPresent.IsMatch(fragment)) yield return fragment;
+                if (SkinPresent.IsMatch(fragment) || (!SkinCare.IsMatch(fragment) && (isAssessment || SkinLocation.IsMatch(fragment))))
+                    yield return fragment;
             }
         }
 

@@ -115,6 +115,22 @@ namespace HisNursing
             Assert(Classifier.Classify("간호진단: 급성통증\n간호행위: clamping 실시.").Any(x => x.Category == 1 && x.Review),
                 "contextual clamping is retained and flagged");
             Assert(Classifier.Classify("급성통증. JP drain clamping 실시.").All(x => x.Category != 1), "drain clamping stays out of PCA");
+            var catheter = Classifier.Classify("중심정맥관 유지중임 (종류: Lt. jugular). arterial line 유지 중 (위치: Rt. radial).").ToArray();
+            Assert(catheter.Length == 2 && catheter.All(x => x.Category == 9 && x.State == "유지 표현") &&
+                catheter[0].Text.Contains("Lt. jugular") && catheter[1].Text.Contains("Rt. radial"), "vascular lines keep laterality and insertion site");
+            Assert(Classifier.Classify("중심정맥관 유지 중. 종류 Lt jugular. 부위 확인.").All(x => x.Category == 9),
+                "catheter type and site can follow in separate fragments");
+            Assert(Classifier.Classify("jugular 피부 확인.").All(x => x.Category != 9), "site alone does not imply a catheter");
+            var medications = Classifier.Classify("처방에 의해 항생제를 투여함. 산소 공급 중 nebulizer 시행함 (약제: 예시). 수액 투여함.").ToArray();
+            Assert(medications.Count(x => x.Category == 10 && x.MedicationAdministration) == 3 &&
+                medications.Any(x => x.Category == 3), "antibiotic, nebulizer and fluids stay visible in Other alongside respiratory classification");
+            Assert(Classifier.Classify("네뷸라이저 시행 예정. 산소 투여함. 항생제 투여하지 않음.").All(x => !x.MedicationAdministration),
+                "scheduled or held medication and oxygen alone are not medication administrations");
+            var skinEvidence = Classifier.Classify("간호사정: crust 생김 (부위: 예시A). 찰과상 보임 (부위: 예시B). 짓무름 관찰됨. 상처 없음. 욕창 예방. wound dressing 시행함.")
+                .Where(x => x.Category == 8).Select(x => x.Text).ToArray();
+            Assert(skinEvidence.Length == 3 && skinEvidence[0].Contains("예시A") && skinEvidence[1].Contains("예시B") &&
+                skinEvidence[2].Contains("짓무름"), "observed crust and other skin changes include findings and sites");
+            Assert(Classifier.Classify("crust생김").Single().Category == 8, "compact mixed Korean and English finding");
             Assert(Classifier.Classify("PICC").Single().State == "", "unspecified state");
             Assert(Classifier.Classify("Pupil 3/3 mm, GCS 4/T/4.").Single().Text.EndsWith("4/T/4.", StringComparison.Ordinal), "score unchanged");
             Assert(Classifier.Classify("간호진단: 감염위험\n소변량 확인함").Last().Category == 10, "renal diagnosis required");
@@ -146,7 +162,8 @@ namespace HisNursing
                     ElementCount = 2, FullListEnumerated = true, Elapsed = TimeSpan.FromMilliseconds(1200) };
                 string shortBody = "=  가상 텍스트 _x000D_\r\nPupil 3/3 mm. GCS 4/T/4. ";
                 string longBody = new string('가', 33000) + "🥼";
-                capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상C", Unit = "예시", Body = "JP drain 유지 중." });
+                capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상C", Unit = "예시",
+                    Body = "JP drain 유지 중. 보호자 교육함. 항생제를 투여함. 네뷸라이저 시행함." });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상A", Unit = "예시", Body = shortBody });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상B", Unit = "예시", Body = longBody });
                 Assert(capture.Status == "현재 목록에서 추출 완료", "complete extraction from the loaded list");
@@ -185,6 +202,12 @@ namespace HisNursing
                         .SequenceEqual(new[] { "2026-11-02 09:00", "가상C", "Day" }), "older Day note follows Evening");
                     Assert(overview.Descendants(s + "mergeCell").Any() && overview.Descendants(s + "t").Count(x => x.Value == "가상A") == 1,
                         "summary note body uses a wide cell and no repeated author");
+                    var summaryText = overview.Descendants(s + "t").Select(x => x.Value).ToList();
+                    int antibioticRow = summaryText.IndexOf("항생제를 투여함.");
+                    int nebulizerRow = summaryText.IndexOf("네뷸라이저 시행함.");
+                    int educationRow = summaryText.IndexOf("보호자 교육함.");
+                    Assert(antibioticRow >= 0 && nebulizerRow >= 0 && antibioticRow < educationRow && nebulizerRow < educationRow,
+                        "Other shows medication and nebulizer before general notes");
                     Assert(sheets.Select((_, i) => Read(zip, "xl/worksheets/sheet" + (i + 1) + ".xml")).All(x =>
                         !x.Descendants(s + "t").Any(y => System.Text.RegularExpressions.Regex.IsMatch(y.Value, @"^[NU]\d{6}$"))), "synthetic IDs removed");
                     Assert(sheets.Select((_, i) => Read(zip, "xl/worksheets/sheet" + (i + 1) + ".xml")).All(x => !x.Descendants(s + "f").Any()), "zero formulas in four tabs");

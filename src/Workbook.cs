@@ -84,7 +84,7 @@ namespace HisNursing
                 foreach (var group in entry.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
                 {
                     string label = (group.Key + 1) + ". " + Classifier.Categories[group.Key];
-                    foreach (var finding in group)
+                    foreach (var finding in group.OrderByDescending(x => x.MedicationAdministration))
                     {
                         summary.WideRow(label, finding.Text.Trim());
                         label = "";
