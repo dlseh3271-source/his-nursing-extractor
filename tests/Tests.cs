@@ -91,14 +91,30 @@ namespace HisNursing
             string[] examples = { "신체보호대 손목 적용 중임.", "IV PCA 적용하지 않음.", "Pupil 3/3 mm, GCS 4/T/4.",
                 "Ventilator FiO2 0.4, PEEP 5.", "Foley catheter 제거함.", "JP drain 유지 중.",
                 "간호진단: 조직관류저하: 신장\nCRRT 예정", "E-tube ID 7.5, cuff pressure 22.",
-                "피부손상위험", "PICC 삽입함.", "약물 투여 및 교육함." };
+                "간호사정: redness 있음", "PICC 삽입함.", "약물 투여 및 교육함." };
             for (int i = 0; i < examples.Length; i++)
                 Assert(Classifier.Classify(examples[i]).All(c => c.Category == i), "primary category " + (i + 1));
             Assert(Classifier.Classify("PCA 적용하지 않음").Single().State == "부정 표현", "negation");
             Assert(Classifier.Classify("Foley catheter 제거함").Single().State == "제거 표현", "removal");
             Assert(Classifier.Classify("JP drain 유지 중").Single().State == "유지 표현", "maintenance");
             Assert(Classifier.Classify("PCA 적용 예정").Single().State == "예정 표현", "planned");
-            Assert(Classifier.Classify("피부손상위험").Single().State == "위험 표현", "risk without wound inference");
+            Assert(Classifier.Classify("피부손상위험").All(x => x.Category != 8), "risk title is not a skin finding");
+            Assert(Classifier.Classify("간호사정: redness 있음 (부위: 예시A). erosion 있음 (부위: 예시B). 발적 없음.\n[간호행위] 드레싱 및 욕창 예방 교육.")
+                .Where(x => x.Category == 8).Select(x => x.Text).SequenceEqual(new[] {
+                    "redness 있음 (부위: 예시A).", "erosion 있음 (부위: 예시B)." }), "skin summary contains actual assessment findings and locations only");
+            Assert(Classifier.Classify("피부손상위험. redness 있음, erosion 없음").Count(x => x.Category == 8) == 1,
+                "negation is limited to its own skin finding");
+            Assert(Classifier.Classify("기관내관유지중임 7").Single().Category == 7, "Korean ETT wording");
+            foreach (string tube in new[] { "percutaneous drainage", "JP drain", "Hemovac" })
+                Assert(Classifier.Classify(tube + " 유지 중").Single().Category == 5, "drain " + tube);
+            Assert(Classifier.Classify("urine drainage").Single().Category == 10, "generic drainage is not automatically a surgical drain");
+            Assert(Classifier.Classify("급성통증. 무통주사 clamping 함.").Any(x => x.Category == 1 && x.Text.Contains("clamping")),
+                "recorded pain-pump clamp");
+            Assert(Classifier.Classify("간호사정: patient-controlled analgesia 유지 중. 간호행위: clamping 함.")
+                .Count(x => x.Category == 1) == 2, "full English PCA term carries to the adjacent intervention");
+            Assert(Classifier.Classify("간호진단: 급성통증\n간호행위: clamping 실시.").Any(x => x.Category == 1 && x.Review),
+                "contextual clamping is retained and flagged");
+            Assert(Classifier.Classify("급성통증. JP drain clamping 실시.").All(x => x.Category != 1), "drain clamping stays out of PCA");
             Assert(Classifier.Classify("PICC").Single().State == "", "unspecified state");
             Assert(Classifier.Classify("Pupil 3/3 mm, GCS 4/T/4.").Single().Text.EndsWith("4/T/4.", StringComparison.Ordinal), "score unchanged");
             Assert(Classifier.Classify("간호진단: 감염위험\n소변량 확인함").Last().Category == 10, "renal diagnosis required");
@@ -130,13 +146,14 @@ namespace HisNursing
                     ElementCount = 2, FullListEnumerated = true, Elapsed = TimeSpan.FromMilliseconds(1200) };
                 string shortBody = "=  가상 텍스트 _x000D_\r\nPupil 3/3 mm. GCS 4/T/4. ";
                 string longBody = new string('가', 33000) + "🥼";
-                capture.Notes.Add(new Note { Id = "N000001", Stamp = date.AddHours(15), Author = "가상A", Unit = "예시", Body = shortBody });
-                capture.Notes.Add(new Note { Id = "N000002", Stamp = date.AddHours(15), Author = "가상B", Unit = "예시", Body = longBody });
+                capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상C", Unit = "예시", Body = "JP drain 유지 중." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상A", Unit = "예시", Body = shortBody });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상B", Unit = "예시", Body = longBody });
                 Assert(capture.Status == "현재 목록에서 추출 완료", "complete extraction from the loaded list");
                 Assert(new Capture { FullListEnumerated = true }.Status == "현재 목록에 해당 일지 없음", "empty loaded list");
                 Assert(new Capture().Status == "부분추출", "unknown list is not confirmed empty");
                 Assert(new Capture { FullListEnumerated = true, UnknownDates = 1 }.Status == "부분추출", "unknown date downgrades status");
-                capture.Unparsed.Add(new System.Collections.Generic.KeyValuePair<DateTime, string>(date.AddDays(1), "가상 파싱 실패 원문"));
+                capture.Unparsed.Add(new System.Collections.Generic.KeyValuePair<DateTime, string>(date, "가상 파싱 실패 원문"));
                 Assert(capture.Status == "부분추출", "unparsed item must downgrade status");
                 string file = Workbook.Save(root, capture);
                 Assert(!Directory.GetFiles(Path.GetDirectoryName(file), "*.part").Any(), "no partial workbook after successful write");
@@ -148,7 +165,7 @@ namespace HisNursing
                     Assert(sheets.Length == 4 && (string)sheets[0].Attribute("name") == "항목별 정리", "four named sheets");
                     var raw = Read(zip, "xl/worksheets/sheet2.xml");
                     var rows = raw.Descendants(s + "row").ToArray();
-                    Assert(rows.Length == 4, "same timestamp notes and the unparsed row retained");
+                    Assert(rows.Length == 5, "same timestamp notes and the unparsed row retained");
                     var overview = Read(zip, "xl/worksheets/sheet1.xml");
                     var id = overview.Descendants(s + "c").Single(x => (string)x.Attribute("r") == "A2");
                     Assert(id.Value == "0012345" && (string)id.Attribute("t") == "inlineStr", "patient id stored as text");
@@ -156,11 +173,20 @@ namespace HisNursing
                     Assert(body.Value == shortBody.Replace("_x000D_", "_x005F_x000D_").Replace("\r", "_x000D_") &&
                         (string)body.Attribute("t") == "inlineStr" && !raw.Descendants(s + "f").Any(), "exact text escaping and no formula");
                     Assert(raw.Descendants(s + "hyperlink").Any(x => (string)x.Attribute("ref") == "F3"), "link to complete TXT");
-                    Assert(rows[3].Elements(s + "c").Single(x => (string)x.Attribute("r") == "A4").Value ==
-                        date.AddDays(1).ToOADate().ToString(CultureInfo.InvariantCulture), "unparsed target day retained");
+                    Assert(rows[4].Elements(s + "c").Single(x => (string)x.Attribute("r") == "A5").Value ==
+                        date.ToOADate().ToString(CultureInfo.InvariantCulture), "unparsed target day retained");
                     Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
-                    var detail = Read(zip, "xl/worksheets/sheet3.xml");
-                    Assert(detail.Descendants(s + "t").Any(x => x.Value == "N000001"), "classification links to raw note");
+                    var summaryRows = overview.Descendants(s + "row").Skip(4).ToArray();
+                    var timeHeader = summaryRows.Where(row => System.Text.RegularExpressions.Regex.IsMatch(
+                        row.Elements(s + "c").First().Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")).ToArray();
+                    Assert(timeHeader.Length == 3 && timeHeader[0].Elements(s + "c").Take(3).Select(x => x.Value)
+                        .SequenceEqual(new[] { "2026-11-03 19:00", "가상A", "Evening" }), "latest note header has date, time and author once");
+                    Assert(timeHeader[2].Elements(s + "c").Take(3).Select(x => x.Value)
+                        .SequenceEqual(new[] { "2026-11-02 09:00", "가상C", "Day" }), "older Day note follows Evening");
+                    Assert(overview.Descendants(s + "mergeCell").Any() && overview.Descendants(s + "t").Count(x => x.Value == "가상A") == 1,
+                        "summary note body uses a wide cell and no repeated author");
+                    Assert(sheets.Select((_, i) => Read(zip, "xl/worksheets/sheet" + (i + 1) + ".xml")).All(x =>
+                        !x.Descendants(s + "t").Any(y => System.Text.RegularExpressions.Regex.IsMatch(y.Value, @"^[NU]\d{6}$"))), "synthetic IDs removed");
                     Assert(sheets.Select((_, i) => Read(zip, "xl/worksheets/sheet" + (i + 1) + ".xml")).All(x => !x.Descendants(s + "f").Any()), "zero formulas in four tabs");
                 }
                 string sample = Environment.GetEnvironmentVariable("HIS_SYNTHETIC_SAMPLE");

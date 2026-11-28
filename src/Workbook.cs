@@ -60,54 +60,65 @@ namespace HisNursing
 
         private static void Write(string directory, string fileName, Capture capture)
         {
-            var all = capture.Notes.OrderBy(x => x.Stamp).Select(x => new
+            var all = capture.Notes.OrderByDescending(x => x.Stamp).Select(x => new
             {
                 Note = x,
                 Classifications = Classifier.Classify(x.Body).ToArray()
             }).ToArray();
 
-            var summary = new Sheet(directory, "summary", new[] { 31, 55, 55, 55 }, 4, 0);
-            var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 14, 74 }, 1, 1);
-            var detail = new Sheet(directory, "detail", new[] { 15, 13, 18, 28, 32, 65, 18, 18, 14 }, 1, 1);
+            var summary = new Sheet(directory, "summary", new[] { 30, 35, 30, 38 }, 4, 0);
+            var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 74 }, 1, 1);
+            var detail = new Sheet(directory, "detail", new[] { 15, 13, 18, 28, 32, 65, 18, 18 }, 1, 1);
             var results = new Sheet(directory, "results", new[] { 17, 15, 15, 16, 15, 16, 30, 18, 15, 72, 17, 20, 20 }, 1, 1);
 
             summary.Header("환자 등록번호", "시작일", "종료일", "추출 일지 수");
             summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, capture.Notes.Count);
             summary.Row(0, "추출 상태", capture.Status, "", "");
-            summary.Header("항목", "Night (22:30~익일 07:00)", "Day (07:00~15:00)", "Evening (15:00~22:30)");
-            for (int category = 0; category < Classifier.Categories.Length; category++)
+            summary.Header("작성시각 / 항목", "작성자 / 간호기록", "작성 시간대", "");
+            var shifts = new[] { "Night", "Day", "Evening" };
+            foreach (var entry in all)
             {
-                var cells = new object[4];
-                cells[0] = (category + 1) + ". " + Classifier.Categories[category];
-                for (int shift = 0; shift < 3; shift++)
+                Note note = entry.Note;
+                string stamp = note.Stamp.ToString(note.Stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                summary.Header(stamp, note.Author, shifts[Classifier.Shift(note.Stamp)], "");
+                foreach (var group in entry.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
                 {
-                    var lines = all.Where(x => Classifier.Shift(x.Note.Stamp) == shift)
-                        .SelectMany(x => x.Classifications.Where(c => c.Category == category)
-                            .Select(c => x.Note.Stamp.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " " +
-                                x.Note.Author + " [" + x.Note.Id + "] " + c.Text));
-                    string text = string.Join("\n", lines);
-                    cells[shift + 1] = text.Length == 0 ? "기재 없음" : text;
+                    string label = (group.Key + 1) + ". " + Classifier.Categories[group.Key];
+                    foreach (var finding in group)
+                    {
+                        summary.WideRow(label, finding.Text.Trim());
+                        label = "";
+                    }
                 }
-                summary.Row(0, cells);
             }
 
-            raw.Header("작성 날짜", "작성시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "일지 ID", "UIA 항목 전체 텍스트");
+            raw.Header("작성 날짜", "작성시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "UIA 항목 전체 텍스트");
             detail.Header("작성 날짜", "작성시간", "작성자", "원래 간호진단",
-                "분류 항목", "원문", "분류 확인 필요", "상태 표현", "일지 ID");
+                "분류 항목", "원문", "분류 확인 필요", "상태 표현");
+            var byDay = all.ToLookup(x => x.Note.Stamp.Date);
+            var unparsedByDay = capture.Unparsed.ToLookup(x => x.Key, x => x.Value);
+            foreach (DateTime day in byDay.Select(x => x.Key).Concat(unparsedByDay.Select(x => x.Key))
+                .Distinct().OrderByDescending(x => x))
+            {
+                foreach (var entry in byDay[day])
+                {
+                    Note note = entry.Note;
+                    raw.Row(0, day, note.Stamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture), note.Author, note.Unit,
+                        note.Regular ? "정규" : "기타", note.Body, note.ElementText);
+                }
+                foreach (string original in unparsedByDay[day])
+                    raw.Row(5, day, "", "", "", "파싱 확인 필요", original, null);
+            }
             foreach (var entry in all)
             {
                 Note note = entry.Note;
                 string time = note.Stamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-                raw.Row(0, note.Stamp.Date, time, note.Author, note.Unit, note.Regular ? "정규" : "기타", note.Body, note.Id, note.ElementText);
                 foreach (var item in entry.Classifications)
                     detail.Row(item.Review || item.State == "상태 표현 확인 필요" ? 5 : 0,
                         note.Stamp.Date, time, note.Author, item.Diagnosis,
                         (item.Category + 1) + ". " + Classifier.Categories[item.Category], item.Text,
-                        item.Review || item.State == "상태 표현 확인 필요" ? "확인 필요" : "", item.State, note.Id);
+                        item.Review || item.State == "상태 표현 확인 필요" ? "확인 필요" : "", item.State);
             }
-            for (int i = 0; i < capture.Unparsed.Count; i++)
-                raw.Row(5, capture.Unparsed[i].Key, "", "", "", "파싱 확인 필요",
-                    capture.Unparsed[i].Value, "U" + (i + 1).ToString("D6", CultureInfo.InvariantCulture), null);
 
             results.Header("환자 등록번호", "시작일", "종료일", "추출 일지 수", "정규일지 수", "이벤트 및 기타",
                 "추출 상태", "분류 확인 필요", "처리시간 (초)", "확인 사항", "확인한 목록 요소", "파싱 확인 필요", "날짜 확인 필요");
@@ -209,6 +220,7 @@ namespace HisNursing
         private sealed class Sheet
         {
             private readonly XElement rows = new XElement(S + "sheetData");
+            private readonly XElement merges = new XElement(S + "mergeCells");
             private readonly XElement hyperlinks = new XElement(S + "hyperlinks");
             internal readonly XElement Links = new XElement(P + "Relationships");
             private readonly string directory;
@@ -229,6 +241,17 @@ namespace HisNursing
             internal void Header(params object[] values) { Row(1, values); }
 
             internal void Row(int preferredStyle, params object[] values)
+            {
+                WriteRow(preferredStyle, false, values);
+            }
+
+            internal void WideRow(string label, string text)
+            {
+                WriteRow(0, true, new object[] { label, text });
+                merges.Add(new XElement(S + "mergeCell", new XAttribute("ref", "B" + number + ":D" + number)));
+            }
+
+            private void WriteRow(int preferredStyle, bool wideText, object[] values)
             {
                 number++;
                 if (number > 1048576) throw new CaptureException("엑셀 행 한도를 초과했습니다. 조회 범위를 줄이세요.");
@@ -263,7 +286,7 @@ namespace HisNursing
                             int length = char.IsHighSurrogate(text[previewLength - 1]) ? previewLength - 1 : previewLength;
                             text = "[전체 텍스트 열기] " + name + "\n" + text.Substring(0, length);
                         }
-                        int width = Math.Max(5, widths[index] - 2);
+                        int width = Math.Max(5, (wideText && index == 1 ? widths.Skip(1).Sum() : widths[index]) - 2);
                         int lines = text.Split('\n').Sum(line => Math.Max(1, (int)Math.Ceiling(line.Sum(ch => ch > 255 ? 2.0 : 1.0) / width)));
                         maxLines = Math.Max(maxLines, lines);
                         cell.Add(new XAttribute("t", "inlineStr"), new XElement(S + "is",
@@ -310,6 +333,7 @@ namespace HisNursing
                     rows);
                 if (filterRow > 0)
                     sheet.Add(new XElement(S + "autoFilter", new XAttribute("ref", "A" + filterRow + ":" + (char)('A' + widths.Length - 1) + number)));
+                if (merges.HasElements) sheet.Add(merges);
                 if (hyperlinks.HasElements) sheet.Add(hyperlinks);
                 return sheet;
             }

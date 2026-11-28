@@ -22,7 +22,6 @@ namespace HisNursing
         internal string Unit;
         internal string Body;
         internal string ElementText;
-        internal string Id;
         internal bool Regular { get { return Regex.IsMatch(Body, @"낙상\s*위험"); } }
     }
 
@@ -179,11 +178,7 @@ namespace HisNursing
                 var note = NoteParser.Parse(fields);
                 if (note == null)
                     result.Unparsed.Add(new KeyValuePair<DateTime, string>(date.Value, string.Join("\n", fields)));
-                else
-                {
-                    note.Id = "N" + (result.Notes.Count + 1).ToString("D6", CultureInfo.InvariantCulture);
-                    result.Notes.Add(note);
-                }
+                else result.Notes.Add(note);
             }
             result.Elapsed = watch.Elapsed;
             return result;
