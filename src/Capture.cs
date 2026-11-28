@@ -206,7 +206,10 @@ namespace HisNursing
                             element.Current.ControlType == ControlType.Window) windows.Add(element);
                     }
                 }
-                if (windows.Count > 1) throw new CaptureException("HIS 창이 여러 개 열려 있습니다. 간호일지 주 창 하나만 표시하세요.");
+                var mainWindows = windows.Where(window =>
+                    window.Current.AutomationId == "NurseMain").ToArray();
+                if (mainWindows.Length == 1) return mainWindows[0];
+                if (windows.Count > 1) throw new CaptureException("HIS 간호일지 주 창을 하나로 확인하지 못했습니다.");
                 return windows.SingleOrDefault();
             }
         }
