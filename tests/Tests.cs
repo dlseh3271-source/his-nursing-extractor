@@ -164,6 +164,9 @@ namespace HisNursing
                 string longBody = new string('가', 33000) + "🥼";
                 capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상C", Unit = "예시",
                     Body = "JP drain 유지 중. 보호자 교육함. 항생제를 투여함. 네뷸라이저 시행함." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddMinutes(15), Author = "가상D", Unit = "예시", Body = "PCA 유지 중." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(3).AddMinutes(30), Author = "가상E", Unit = "예시", Body = "crust 생김." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(9).AddMinutes(5), Author = "가상F", Unit = "예시", Body = "arterial line 유지 중." });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상A", Unit = "예시", Body = shortBody });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상B", Unit = "예시", Body = longBody });
                 Assert(capture.Status == "현재 목록에서 추출 완료", "complete extraction from the loaded list");
@@ -182,7 +185,7 @@ namespace HisNursing
                     Assert(sheets.Length == 4 && (string)sheets[0].Attribute("name") == "항목별 정리", "four named sheets");
                     var raw = Read(zip, "xl/worksheets/sheet2.xml");
                     var rows = raw.Descendants(s + "row").ToArray();
-                    Assert(rows.Length == 5, "same timestamp notes and the unparsed row retained");
+                    Assert(rows.Length == 8, "same timestamp notes and the unparsed row retained");
                     var overview = Read(zip, "xl/worksheets/sheet1.xml");
                     var id = overview.Descendants(s + "c").Single(x => (string)x.Attribute("r") == "A2");
                     Assert(id.Value == "0012345" && (string)id.Attribute("t") == "inlineStr", "patient id stored as text");
@@ -190,19 +193,30 @@ namespace HisNursing
                     Assert(body.Value == shortBody.Replace("_x000D_", "_x005F_x000D_").Replace("\r", "_x000D_") &&
                         (string)body.Attribute("t") == "inlineStr" && !raw.Descendants(s + "f").Any(), "exact text escaping and no formula");
                     Assert(raw.Descendants(s + "hyperlink").Any(x => (string)x.Attribute("ref") == "F3"), "link to complete TXT");
-                    Assert(rows[4].Elements(s + "c").Single(x => (string)x.Attribute("r") == "A5").Value ==
+                    Assert(rows[7].Elements(s + "c").Single(x => (string)x.Attribute("r") == "A8").Value ==
                         date.ToOADate().ToString(CultureInfo.InvariantCulture), "unparsed target day retained");
                     Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
-                    var summaryRows = overview.Descendants(s + "row").Skip(4).ToArray();
-                    var timeHeader = summaryRows.Where(row => System.Text.RegularExpressions.Regex.IsMatch(
-                        row.Elements(s + "c").First().Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")).ToArray();
-                    Assert(timeHeader.Length == 3 && timeHeader[0].Elements(s + "c").Take(3).Select(x => x.Value)
-                        .SequenceEqual(new[] { "2026-11-03 19:00", "가상A", "Evening" }), "latest note header has date, time and author once");
-                    Assert(timeHeader[2].Elements(s + "c").Take(3).Select(x => x.Value)
-                        .SequenceEqual(new[] { "2026-11-02 09:00", "가상C", "Day" }), "older Day note follows Evening");
-                    Assert(overview.Descendants(s + "mergeCell").Any() && overview.Descendants(s + "t").Count(x => x.Value == "가상A") == 1,
-                        "summary note body uses a wide cell and no repeated author");
+                    var summaryRows = overview.Descendants(s + "row").ToArray();
+                    Assert(summaryRows[3].Elements(s + "c").Take(3).Select(x => x.Value)
+                        .SequenceEqual(new[] { "N · 나이트", "D · 데이", "E · 이브닝" }), "three adjacent shift columns");
+                    var noteHeaders = summaryRows.Skip(4).SelectMany(x => x.Elements(s + "c")).Where(cell =>
+                        System.Text.RegularExpressions.Regex.IsMatch(cell.Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}  ·  ")).ToArray();
+                    string[][] expectedHeaders = {
+                        new[] { "2026-11-03 03:30  ·  가상E", "2026-11-03 00:15  ·  가상D" },
+                        new[] { "2026-11-03 09:05  ·  가상F", "2026-11-02 09:00  ·  가상C" },
+                        new[] { "2026-11-03 19:00  ·  가상A", "2026-11-03 19:00  ·  가상B" }
+                    };
+                    Assert(noteHeaders.Length == 6, "each note header is emitted once");
+                    for (int shift = 0; shift < 3; shift++)
+                        Assert(noteHeaders.Where(cell => ((string)cell.Attribute("r"))[0] == 'A' + shift)
+                            .Select(cell => cell.Value).SequenceEqual(expectedHeaders[shift]), "newest first within shift " + shift);
+                    Assert(summaryRows[5].Elements(s + "c").Count() == 3 &&
+                        summaryRows[5].Elements(s + "c").Select(cell => cell.Value).SequenceEqual(expectedHeaders.Select(x => x[0])),
+                        "first notes for all three shifts start on the same row");
                     var summaryText = overview.Descendants(s + "t").Select(x => x.Value).ToList();
+                    var segments = summaryText.Where(x => x.StartsWith("가가", StringComparison.Ordinal)).ToArray();
+                    Assert(segments.All(x => x.Length <= 320) && string.Concat(segments) == longBody,
+                        "long findings remain visible in multiple narrow-column rows");
                     int antibioticRow = summaryText.IndexOf("항생제를 투여함.");
                     int nebulizerRow = summaryText.IndexOf("네뷸라이저 시행함.");
                     int educationRow = summaryText.IndexOf("보호자 교육함.");

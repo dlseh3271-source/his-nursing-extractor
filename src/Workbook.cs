@@ -16,6 +16,9 @@ namespace HisNursing
         private static readonly XNamespace P = "http://schemas.openxmlformats.org/package/2006/relationships";
         private static readonly XNamespace C = "http://schemas.openxmlformats.org/package/2006/content-types";
         private static readonly string[] SheetNames = { "항목별 정리", "간호일지 전체 원문", "분류 상세", "추출 결과" };
+        private const int MutedStyle = 3;
+        private const int CategoryStyle = 4;
+        private const int NoteHeaderStyle = 10;
 
         internal static string Save(string root, Capture capture)
         {
@@ -66,31 +69,39 @@ namespace HisNursing
                 Classifications = Classifier.Classify(x.Body).ToArray()
             }).ToArray();
 
-            var summary = new Sheet(directory, "summary", new[] { 30, 35, 30, 38 }, 4, 0);
+            var summary = new Sheet(directory, "summary", new[] { 43, 43, 43 }, 4, 0);
             var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 74 }, 1, 1);
             var detail = new Sheet(directory, "detail", new[] { 15, 13, 18, 28, 32, 65, 18, 18 }, 1, 1);
             var results = new Sheet(directory, "results", new[] { 17, 15, 15, 16, 15, 16, 30, 18, 15, 72, 17, 20, 20 }, 1, 1);
 
-            summary.Header("환자 등록번호", "시작일", "종료일", "추출 일지 수");
-            summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, capture.Notes.Count);
-            summary.Row(0, "추출 상태", capture.Status, "", "");
-            summary.Header("작성시각 / 항목", "작성자 / 간호기록", "작성 시간대", "");
-            var shifts = new[] { "Night", "Day", "Evening" };
-            foreach (var entry in all)
+            summary.Header("환자 등록번호", "시작일", "종료일");
+            summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate);
+            summary.Row(0, "추출 일지 수", capture.Notes.Count, capture.Status);
+            summary.Header("N · 나이트", "D · 데이", "E · 이브닝");
+            foreach (var day in all.GroupBy(x => x.Note.Stamp.Date))
             {
-                Note note = entry.Note;
-                string stamp = note.Stamp.ToString(note.Stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-                summary.Header(stamp, note.Author, shifts[Classifier.Shift(note.Stamp)], "");
-                foreach (var group in entry.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
+                summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "");
+                var shiftColumns = new[] { new List<SummaryCell>(), new List<SummaryCell>(), new List<SummaryCell>() };
+                foreach (var entry in day)
                 {
-                    string label = (group.Key + 1) + ". " + Classifier.Categories[group.Key];
-                    foreach (var finding in group.OrderByDescending(x => x.MedicationAdministration))
+                    Note note = entry.Note;
+                    var column = shiftColumns[Classifier.Shift(note.Stamp)];
+                    string stamp = note.Stamp.ToString(note.Stamp.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    column.Add(new SummaryCell(stamp + "  ·  " + note.Author, NoteHeaderStyle));
+                    foreach (var group in entry.Classifications.GroupBy(x => x.Category).OrderBy(x => x.Key))
                     {
-                        summary.WideRow(label, finding.Text.Trim());
-                        label = "";
+                        column.Add(new SummaryCell((group.Key + 1) + ". " + Classifier.Categories[group.Key], CategoryStyle));
+                        foreach (var finding in group.OrderByDescending(x => x.MedicationAdministration))
+                            foreach (string text in SummarySegments(finding.Text.Trim()))
+                                column.Add(new SummaryCell(text, 0));
                     }
                 }
+                foreach (var column in shiftColumns.Where(x => x.Count == 0))
+                    column.Add(new SummaryCell("현재 목록에 일지 없음", MutedStyle));
+                for (int row = 0; row < shiftColumns.Max(x => x.Count); row++)
+                    summary.ShiftRow(shiftColumns.Select(x => row < x.Count ? x[row] : null).ToArray());
             }
+            if (all.Length == 0) summary.Row(MutedStyle, capture.Status, "", "");
 
             raw.Header("작성 날짜", "작성시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "UIA 항목 전체 텍스트");
             detail.Header("작성 날짜", "작성시간", "작성자", "원래 간호진단",
@@ -170,6 +181,31 @@ namespace HisNursing
                 new XAttribute("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml." + kind + "+xml"));
         }
 
+        private static IEnumerable<string> SummarySegments(string text)
+        {
+            // In a narrow shift column, keeping segments short avoids Excel's row height limit.
+            const int limit = 320;
+            for (int offset = 0; offset < text.Length;)
+            {
+                int length = Math.Min(text.Length - offset, limit);
+                if (offset + length < text.Length)
+                {
+                    int space = text.LastIndexOf(' ', offset + length - 1, length);
+                    if (space > offset + limit / 2) length = space - offset + 1;
+                    if (char.IsHighSurrogate(text[offset + length - 1])) length--;
+                }
+                yield return text.Substring(offset, length);
+                offset += length;
+            }
+        }
+
+        private sealed class SummaryCell
+        {
+            internal readonly string Text;
+            internal readonly int Style;
+            internal SummaryCell(string text, int style) { Text = text; Style = style; }
+        }
+
         private static XElement Rel(string id, string type, string target)
         {
             return new XElement(P + "Relationship", new XAttribute("Id", id),
@@ -192,16 +228,17 @@ namespace HisNursing
   <font><sz val='10'/><color rgb='FF667386'/><name val='Malgun Gothic'/></font>
   <font><b/><sz val='10'/><color rgb='FF142137'/><name val='Malgun Gothic'/></font>
  </fonts>
- <fills count='5'>
+ <fills count='6'>
   <fill><patternFill patternType='none'/></fill>
   <fill><patternFill patternType='gray125'/></fill>
   <fill><patternFill patternType='solid'><fgColor rgb='FF172F53'/><bgColor indexed='64'/></patternFill></fill>
   <fill><patternFill patternType='solid'><fgColor rgb='FFF1F4F8'/><bgColor indexed='64'/></patternFill></fill>
   <fill><patternFill patternType='solid'><fgColor rgb='FFFFF2C6'/><bgColor indexed='64'/></patternFill></fill>
+  <fill><patternFill patternType='solid'><fgColor rgb='FFDCEAFB'/><bgColor indexed='64'/></patternFill></fill>
  </fills>
  <borders count='1'><border><left/><right/><top/><bottom/><diagonal/></border></borders>
  <cellStyleXfs count='1'><xf numFmtId='0' fontId='0' fillId='0' borderId='0'/></cellStyleXfs>
- <cellXfs count='10'>
+ <cellXfs count='11'>
   <xf numFmtId='0' fontId='0' fillId='0' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='top' wrapText='1'/></xf>
   <xf numFmtId='0' fontId='1' fillId='2' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='center' wrapText='1'/></xf>
   <xf numFmtId='0' fontId='0' fillId='3' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='top' wrapText='1'/></xf>
@@ -212,6 +249,7 @@ namespace HisNursing
   <xf numFmtId='164' fontId='0' fillId='3' borderId='0' xfId='0' applyNumberFormat='1' applyAlignment='1'><alignment vertical='top'/></xf>
   <xf numFmtId='164' fontId='0' fillId='4' borderId='0' xfId='0' applyNumberFormat='1' applyAlignment='1'><alignment vertical='top'/></xf>
   <xf numFmtId='49' fontId='0' fillId='0' borderId='0' xfId='0' applyNumberFormat='1'/>
+  <xf numFmtId='0' fontId='3' fillId='5' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='center' wrapText='1'/></xf>
  </cellXfs>
  <cellStyles count='1'><cellStyle name='Normal' xfId='0' builtinId='0'/></cellStyles>
 </styleSheet>");
@@ -220,7 +258,6 @@ namespace HisNursing
         private sealed class Sheet
         {
             private readonly XElement rows = new XElement(S + "sheetData");
-            private readonly XElement merges = new XElement(S + "mergeCells");
             private readonly XElement hyperlinks = new XElement(S + "hyperlinks");
             internal readonly XElement Links = new XElement(P + "Relationships");
             private readonly string directory;
@@ -242,16 +279,16 @@ namespace HisNursing
 
             internal void Row(int preferredStyle, params object[] values)
             {
-                WriteRow(preferredStyle, false, values);
+                WriteRow(preferredStyle, null, values);
             }
 
-            internal void WideRow(string label, string text)
+            internal void ShiftRow(SummaryCell[] cells)
             {
-                WriteRow(0, true, new object[] { label, text });
-                merges.Add(new XElement(S + "mergeCell", new XAttribute("ref", "B" + number + ":D" + number)));
+                WriteRow(0, cells.Select(x => x == null ? 0 : x.Style).ToArray(),
+                    cells.Select(x => x == null ? null : (object)x.Text).ToArray());
             }
 
-            private void WriteRow(int preferredStyle, bool wideText, object[] values)
+            private void WriteRow(int preferredStyle, int[] styles, object[] values)
             {
                 number++;
                 if (number > 1048576) throw new CaptureException("엑셀 행 한도를 초과했습니다. 조회 범위를 줄이세요.");
@@ -262,13 +299,9 @@ namespace HisNursing
                     object value = values[index];
                     if (value == null) continue;
                     string address = ((char)('A' + index)).ToString() + number.ToString(CultureInfo.InvariantCulture);
-                    int style = preferredStyle != 0 ? preferredStyle : number % 2 == 0 ? 2 : 0;
+                    int style = styles == null ? preferredStyle : styles[index];
+                    if (style == 0) style = number % 2 == 0 ? 2 : 0;
                     if (value is DateTime) style = style == 5 ? 8 : style == 2 ? 7 : 6;
-                    else if (value is string && preferredStyle == 0)
-                    {
-                        if ((string)value == "기재 없음") style = 3;
-                        else if (slug == "summary" && number > 4 && index == 0) style = 4;
-                    }
                     var cell = new XElement(S + "c", new XAttribute("r", address), new XAttribute("s", style));
                     if (value is string)
                     {
@@ -286,7 +319,7 @@ namespace HisNursing
                             int length = char.IsHighSurrogate(text[previewLength - 1]) ? previewLength - 1 : previewLength;
                             text = "[전체 텍스트 열기] " + name + "\n" + text.Substring(0, length);
                         }
-                        int width = Math.Max(5, (wideText && index == 1 ? widths.Skip(1).Sum() : widths[index]) - 2);
+                        int width = Math.Max(5, widths[index] - 2);
                         int lines = text.Split('\n').Sum(line => Math.Max(1, (int)Math.Ceiling(line.Sum(ch => ch > 255 ? 2.0 : 1.0) / width)));
                         maxLines = Math.Max(maxLines, lines);
                         cell.Add(new XAttribute("t", "inlineStr"), new XElement(S + "is",
@@ -333,7 +366,6 @@ namespace HisNursing
                     rows);
                 if (filterRow > 0)
                     sheet.Add(new XElement(S + "autoFilter", new XAttribute("ref", "A" + filterRow + ":" + (char)('A' + widths.Length - 1) + number)));
-                if (merges.HasElements) sheet.Add(merges);
                 if (hyperlinks.HasElements) sheet.Add(hyperlinks);
                 return sheet;
             }
