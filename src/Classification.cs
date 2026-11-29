@@ -159,8 +159,8 @@ namespace HisNursing
 
         private static readonly Regex InfectionDiagnosis = new Regex(
             @"^(?:(?:.{1,120}관련된\s*)?감염\s*(?:(?:의\s*)?위험(?:성)?)?)$", Options);
-        private static readonly Regex AntibioticOngoing = new Regex(
-            @"항생제(?:를|가)?\s*(?:투여|투약)\s*중(?:임|이다|에\s*있음)?(?=\s|[.。!?,;(:：)]|$)", Options);
+        private static readonly Regex AntibioticDocumented = new Regex(
+            @"항생제\s*(?:를|을|가|은|는)?\s*(?:투여|투약)\s*(?:중(?:임|이다|에\s*있음)?|함|했(?:음|다)|하였(?:음|다)|시행\s*함|완료(?:함|됨)?|됨)(?=\s|[.。!?,;(:：)]|$)", Options);
         private static readonly Regex AntibioticNotOngoing = new Regex(
             @"(?:투여|투약)\s*중\s*(?:단|지|아님|아니|이지\s*않)|(?:투여|투약)\s*(?:안\s*함|하지\s*않|보류|예정|계획|금지)|미\s*(?:투여|투약)|항생제.{0,30}(?:중단|중지|D\s*/\s*C|discontinued|held)", Options);
         private static readonly Regex ExplicitIntervention = new Regex(
@@ -170,10 +170,12 @@ namespace HisNursing
 
         // A missing marker belongs to the derived report, never the original chart.
         // BESTCare may flatten diagnosis and intervention labels; section 0 accepts
-        // actual ongoing statements beneath an identified diagnosis, but not assessments.
+        // actual administration or ongoing statements beneath an identified diagnosis, but not assessments.
+        // A note gets one missing marker only if no eligible infection intervention was documented.
         internal static IEnumerable<Classification> AntibioticChecks(string body)
         {
             string infection = null;
+            string firstInfection = null;
             bool found = false;
             int section = 0; // 0 flattened/unknown, 1 intervention, 2 other explicit section
             bool pendingHeading = false;
@@ -189,10 +191,8 @@ namespace HisNursing
                     OtherDiagnosisTitle.IsMatch(CompactRoutineText(trimmed));
                 if (boundary)
                 {
-                    if (infection != null && !found)
-                        yield return MissingAntibiotic(infection);
                     infection = bareInfection ? label : null;
-                    found = false;
+                    if (infection != null && firstInfection == null) firstInfection = infection;
                     section = 0;
                     pendingHeading = heading.Success && label.Length == 0;
                     continue;
@@ -203,7 +203,7 @@ namespace HisNursing
                 else if (other.Success) section = 2;
                 if (infection == null || section == 2) continue;
                 string content = action.Success ? trimmed.Substring(action.Length) : trimmed;
-                if (AntibioticOngoing.IsMatch(content) && !AntibioticNotOngoing.IsMatch(content) &&
+                if (AntibioticDocumented.IsMatch(content) && !AntibioticNotOngoing.IsMatch(content) &&
                     !MedicationNotGiven.IsMatch(content))
                 {
                     found = true;
@@ -211,13 +211,13 @@ namespace HisNursing
                         State = "", MedicationAdministration = true };
                 }
             }
-            if (infection != null && !found) yield return MissingAntibiotic(infection);
+            if (firstInfection != null && !found) yield return MissingAntibiotic(firstInfection);
         }
 
         private static Classification MissingAntibiotic(string diagnosis)
         {
             return new Classification { Category = OtherCategory, Diagnosis = diagnosis,
-                Text = "항생제 투여 중: 기재없음", State = "자동 점검 표시 (원문 없음)", Review = true };
+                Text = "항생제 투여: 기재없음", State = "자동 점검 표시 (원문 없음)", Review = true };
         }
 
         internal static Classification[] ClassifyForReport(string body, bool omitOther)

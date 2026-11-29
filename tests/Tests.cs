@@ -270,12 +270,28 @@ namespace HisNursing
             string abx = "처방에 의해 항생제 투여중임.";
             var infectionOk = Classifier.ClassifyForReport("감염위험. " + abx + " 낙상위험.", false);
             Assert(infectionOk.Count(x => x.Text == abx) == 1 &&
-                !infectionOk.Any(x => x.Text.Contains("항생제 투여 중: 기재없음")), "ongoing antibiotic retained verbatim without duplication");
+                !infectionOk.Any(x => x.Text.Contains("항생제 투여: 기재없음")), "ongoing antibiotic retained verbatim without duplication");
+            foreach (string phrase in new[] { "처방에 의해 항생제를 투여함.", "처방에 의해 항생제 투여함.",
+                "처방에 의해 항생제를 투여 중임.", "항생제 투약함.", "항생제를 투여하였음." })
+            {
+                var actual = Classifier.ClassifyForReport("감염위험.\n간호중재: " + phrase + "\n낙상위험.", false);
+                Assert(actual.Count(x => x.Text.Contains(phrase)) == 1 &&
+                    !actual.Any(x => x.Text == "항생제 투여: 기재없음"), "documented antibiotic without false missing marker");
+            }
+            Assert(!Classifier.AntibioticChecks("감염위험. 감염 증상 확인함. 감염. 처방에 의해 항생제를 투여함.").Any(x => x.Review),
+                "one eligible positive in same note suppresses missing marker");
+            Assert(Classifier.AntibioticChecks("감염위험. 감염. 체온 측정함.").Count(x => x.Review) == 1,
+                "one missing marker per note");
+            Assert(Classifier.AntibioticChecks("감염위험. 항생제 투여 예정임.").Single().Review, "planned is not documented administration");
+            Assert(Classifier.AntibioticChecks("감염위험. 항생제 투여하지 않음.").Single().Review, "negated is not documented administration");
+
             var infectionMissing = Classifier.ClassifyForReport("감염. 체온 측정함. 낙상위험.", false);
-            Assert(infectionMissing.Count(x => x.Text == "항생제 투여 중: 기재없음" && x.Review && x.Category == Classifier.OtherCategory) == 1,
+            Assert(infectionMissing.Count(x => x.Text == "항생제 투여: 기재없음" && x.Review && x.Category == Classifier.OtherCategory) == 1,
                 "infection diagnosis missing marker even if other sentences filtered");
-            Assert(Classifier.AntibioticChecks("간호진단: 감염 위험성\n간호중재: 항생제 투여함.\n간호진단: 급성통증\n항생제 투여중임.").Single().Review,
-                "single completed administration and different diagnosis do not satisfy ongoing antibiotic check");
+            Assert(!Classifier.AntibioticChecks("간호진단: 감염 위험성\n간호중재: 항생제 투여함.\n간호진단: 급성통증\n항생제 투여중임.").Single().Review,
+                "documented administration in infection intervention satisfies check");
+            Assert(Classifier.AntibioticChecks("감염위험. 감염 증상 확인함. 급성통증. 항생제 투여함.").Single().Review,
+                "administration under unrelated diagnosis does not satisfy infection check");
             Assert(Classifier.AntibioticChecks("감염위험.\n간호사정: 항생제 투여중임.\n간호중재: 감염 증상 확인함.").Single().Review,
                 "assessment does not satisfy intervention requirement");
             Assert(Classifier.AntibioticChecks("[간호진단]\n감염위험.\n[간호중재]\n처방에 의해 항생제 투여 중임.").Single().Text.Contains("투여 중임"),
@@ -284,7 +300,7 @@ namespace HisNursing
                 "discontinued antibiotic is not ongoing");
             Assert(!Classifier.AntibioticChecks("낙상위험. 감염 증상이 있는지 확인함.").Any(),
                 "no infection diagnosis does not create a missing marker");
-            Assert(Classifier.ClassifyForReport("감염위험. 수혈 중임. 낙상위험.", true).Any(x => x.Text == "항생제 투여 중: 기재없음"),
+            Assert(Classifier.ClassifyForReport("감염위험. 수혈 중임. 낙상위험.", true).Any(x => x.Text == "항생제 투여: 기재없음"),
                 "infection check remains visible in a mixed regular note");
 
 
