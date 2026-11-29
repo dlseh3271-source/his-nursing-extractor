@@ -271,7 +271,7 @@ namespace HisNursing
                 Regular = note.Regular;
                 bool hasTransfusion = Classifier.IsTransfusionChart(note.Body) || Classifier.IsTransfusionChart(note.ElementText);
                 IsTransfusionEvent = !Regular && hasTransfusion;
-                Classifications = IsTransfusionEvent ? new Classification[0] : Classifier.Classify(note.Body, hasTransfusion).ToArray();
+                Classifications = IsTransfusionEvent ? new Classification[0] : Classifier.ClassifyForReport(note.Body, hasTransfusion);
             }
         }
 

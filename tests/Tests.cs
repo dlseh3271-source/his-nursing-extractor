@@ -267,6 +267,27 @@ namespace HisNursing
                 "preserve a separate named finding but remove the transfusion sentence and all Other for that chart");
             Assert(!Classifier.Classify("이상 반응 없음.", true).Any(), "transfusion in the chart title also suppresses Other");
 
+            string abx = "처방에 의해 항생제 투여중임.";
+            var infectionOk = Classifier.ClassifyForReport("감염위험. " + abx + " 낙상위험.", false);
+            Assert(infectionOk.Count(x => x.Text == abx) == 1 &&
+                !infectionOk.Any(x => x.Text.Contains("항생제 투여 중: 기재없음")), "ongoing antibiotic retained verbatim without duplication");
+            var infectionMissing = Classifier.ClassifyForReport("감염. 체온 측정함. 낙상위험.", false);
+            Assert(infectionMissing.Count(x => x.Text == "항생제 투여 중: 기재없음" && x.Review && x.Category == Classifier.OtherCategory) == 1,
+                "infection diagnosis missing marker even if other sentences filtered");
+            Assert(Classifier.AntibioticChecks("간호진단: 감염 위험성\n간호중재: 항생제 투여함.\n간호진단: 급성통증\n항생제 투여중임.").Single().Review,
+                "single completed administration and different diagnosis do not satisfy ongoing antibiotic check");
+            Assert(Classifier.AntibioticChecks("감염위험.\n간호사정: 항생제 투여중임.\n간호중재: 감염 증상 확인함.").Single().Review,
+                "assessment does not satisfy intervention requirement");
+            Assert(Classifier.AntibioticChecks("[간호진단]\n감염위험.\n[간호중재]\n처방에 의해 항생제 투여 중임.").Single().Text.Contains("투여 중임"),
+                "explicit section headings");
+            Assert(Classifier.AntibioticChecks("감염위험. 항생제 투여 중단함.").Single().Review,
+                "discontinued antibiotic is not ongoing");
+            Assert(!Classifier.AntibioticChecks("낙상위험. 감염 증상이 있는지 확인함.").Any(),
+                "no infection diagnosis does not create a missing marker");
+            Assert(Classifier.ClassifyForReport("감염위험. 수혈 중임. 낙상위험.", true).Any(x => x.Text == "항생제 투여 중: 기재없음"),
+                "infection check remains visible in a mixed regular note");
+
+
 
 
             foreach (int category in new[] { 0, 1, 3, 4, 5, 7, 9 })

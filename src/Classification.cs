@@ -72,7 +72,7 @@ namespace HisNursing
         // Suppress only the requested routine wording in the derived views.
         // The original Note.Body / ElementText are never edited.
         private static readonly Regex RoutineDiagnosis = new Regex(
-            @"^(?:감염위험(?:성)?|피부손상(?:위험(?:성)?)?|낙상위험(?:성)?|조직관류저하[:：]뇌|비효율적기도청결|비효과적기도청결|장폐색증?위험(?:성)?|출혈위험(?:성)?)$", Options);
+            @"^(?:감염(?:위험(?:성)?)?|피부손상(?:위험(?:성)?)?|낙상위험(?:성)?|조직관류저하[:：]뇌|비효율적기도청결|비효과적기도청결|장폐색증?위험(?:성)?|출혈위험(?:성)?)$", Options);
         private static readonly Regex RoutineWithoutResult = new Regex(
             @"^(?:의식수준(?:을)?사정함|의식수준(?:의)?변화(?:가있는지)?관찰함|동공크기(?:를)?확인함|감염증상(?:이있는지)?확인함|bedridden상태임|시트(?:의)?주름(?:을)?펴줌|시트(?:를)?이용하여환자(?:를)?들어옮겨줌|욕창(?:을)?사정함|침대에발뒤꿈치(?:가)?닿지않게해줌|이동시팔꿈치(?:나|와|및)발꿈치(?:가)?끌리지않도록함|피부상태(?:를)?관찰함|피부(?:를)?깨끗하게해줌|욕창예방용매트리스(?:를)?적용해줌|엉덩이에바람통하게해줌|낙상고위험팔찌(?:를)?착용해줌|안전간호(?:를)?제공함|안전한환경(?:을)?제공함|침대난간(?:을)?올려줌|낙상위험(?:도)?(?:을)?(?:사정|평가|확인)함|glasgowcomascale(?:를)?측정함|chlorhexidinegargle(?:을)?해줌|침상안정중임|움직임(?:이)?제한됨|젖은기저귀(?:를)?갈아줌|욕창위험요인(?:이있는지)?확인함)$", Options);
         private static readonly Regex RoutineWithRequestedDetails = new Regex(
@@ -155,6 +155,82 @@ namespace HisNursing
         {
             omitOther = omitOther || IsTransfusionChart(body);
             return ClassifyStatements(body).Where(item => !omitOther || item.Category != OtherCategory);
+        }
+
+        private static readonly Regex InfectionDiagnosis = new Regex(
+            @"^(?:(?:.{1,120}관련된\s*)?감염\s*(?:(?:의\s*)?위험(?:성)?)?)$", Options);
+        private static readonly Regex AntibioticOngoing = new Regex(
+            @"항생제(?:를|가)?\s*(?:투여|투약)\s*중(?:임|이다|에\s*있음)?(?=\s|[.。!?,;(:：)]|$)", Options);
+        private static readonly Regex AntibioticNotOngoing = new Regex(
+            @"(?:투여|투약)\s*중\s*(?:단|지|아님|아니|이지\s*않)|(?:투여|투약)\s*(?:안\s*함|하지\s*않|보류|예정|계획|금지)|미\s*(?:투여|투약)|항생제.{0,30}(?:중단|중지|D\s*/\s*C|discontinued|held)", Options);
+        private static readonly Regex ExplicitIntervention = new Regex(
+            @"^\s*[\[<(]*\s*(?:간호\s*(?:행위|중재|수행)|중재)\s*(?:[:：\]>)]\s*|$)", Options);
+        private static readonly Regex ExplicitNonIntervention = new Regex(
+            @"^\s*[\[<(]*\s*(?:간호\s*(?:계획|교육|평가|목표)|사정|간호\s*사정)\s*(?:[:：\]>)]\s*|$)", Options);
+
+        // A missing marker belongs to the derived report, never the original chart.
+        // BESTCare may flatten diagnosis and intervention labels; section 0 accepts
+        // actual ongoing statements beneath an identified diagnosis, but not assessments.
+        internal static IEnumerable<Classification> AntibioticChecks(string body)
+        {
+            string infection = null;
+            bool found = false;
+            int section = 0; // 0 flattened/unknown, 1 intervention, 2 other explicit section
+            bool pendingHeading = false;
+            foreach (string source in SentenceBoundary.Split(body ?? ""))
+            {
+                string trimmed = source.Trim();
+                if (trimmed.Length == 0) continue;
+                Match heading = Diagnosis.Match(trimmed);
+                string label = (heading.Success ? heading.Groups[1].Value : trimmed).Trim().Trim('[', ']', '<', '>', '(', ')', '.', '。', ' ', '-', '·', '•');
+                bool bareInfection = InfectionDiagnosis.IsMatch(label);
+                bool boundary = heading.Success || pendingHeading || bareInfection ||
+                    AcutePainHeading.IsMatch(trimmed) || RoutineDiagnosis.IsMatch(CompactRoutineText(trimmed)) ||
+                    OtherDiagnosisTitle.IsMatch(CompactRoutineText(trimmed));
+                if (boundary)
+                {
+                    if (infection != null && !found)
+                        yield return MissingAntibiotic(infection);
+                    infection = bareInfection ? label : null;
+                    found = false;
+                    section = 0;
+                    pendingHeading = heading.Success && label.Length == 0;
+                    continue;
+                }
+                Match action = ExplicitIntervention.Match(trimmed);
+                Match other = ExplicitNonIntervention.Match(trimmed);
+                if (action.Success) section = 1;
+                else if (other.Success) section = 2;
+                if (infection == null || section == 2) continue;
+                string content = action.Success ? trimmed.Substring(action.Length) : trimmed;
+                if (AntibioticOngoing.IsMatch(content) && !AntibioticNotOngoing.IsMatch(content) &&
+                    !MedicationNotGiven.IsMatch(content))
+                {
+                    found = true;
+                    yield return new Classification { Category = OtherCategory, Diagnosis = infection, Text = source,
+                        State = "", MedicationAdministration = true };
+                }
+            }
+            if (infection != null && !found) yield return MissingAntibiotic(infection);
+        }
+
+        private static Classification MissingAntibiotic(string diagnosis)
+        {
+            return new Classification { Category = OtherCategory, Diagnosis = diagnosis,
+                Text = "항생제 투여 중: 기재없음", State = "자동 점검 표시 (원문 없음)", Review = true };
+        }
+
+        internal static Classification[] ClassifyForReport(string body, bool omitOther)
+        {
+            var items = Classify(body, omitOther).ToList();
+            foreach (var check in AntibioticChecks(body))
+            {
+                // The positive statement is usually already in Other. Preserve it
+                // verbatim, and only add an extra entry when it was not emitted.
+                if (check.Review || !items.Any(x => x.Category == OtherCategory && x.Text == check.Text))
+                    items.Add(check);
+            }
+            return items.ToArray();
         }
 
         private static IEnumerable<Classification> ClassifyStatements(string body)

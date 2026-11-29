@@ -1,6 +1,6 @@
 # HIS Nursing Extractor
 
-> 현재 main 소스는 v0.2.8이며 `release/`의 배포 EXE는 마지막 Windows 빌드인 v0.2.5이다. v0.2.8은 Windows에서 빌드 및 회귀 테스트를 실행한 뒤 배포 파일을 갱신해야 한다.
+> 현재 main 소스는 v0.2.10입니다. 기존 release EXE는 v0.2.9 배포 커밋의 파일이며 새 EXE의 Windows 빌드·검증·배포는 별도입니다.
 
 BESTCare 2.0에 현재 선택된 환자의 간호일지를 지정한 작성 날짜 범위로 추려 XLSX에 저장하는 Windows 프로그램입니다.
 
@@ -18,3 +18,8 @@ v0.2.6 소스부터 EXE를 시작하면 Windows UAC 관리자 권한 승인 창�
 다른 Windows PC에서는 비공개 저장소에 로그인해 [최신 EXE](release/HIS%20Nursing%20Extractor.exe)를 받거나, 저장소를 내려받은 뒤 `release/HIS Nursing Extractor.exe`를 엽니다. 새 배포본을 준비할 때는 `scripts/build.ps1 -PrepareRelease`를 사용합니다.
 
 [개발 명세](PROJECT_SPEC.md) · [진행 현황](PROGRESS.md) · [테스트 결과](TEST_RESULTS.md) · [변경 이력](CHANGELOG.md)
+
+
+### 선택적 업데이트 실행기
+
+`tools/UpdateLauncher.cs`는 일반 사용자 권한으로 실행되는 별도 실행기입니다. 병원에서 GitHub를 통한 소스 업데이트와 빌드가 승인된 PC에서만 사용하세요. 전용 저장소의 고정 origin/main을 확인하고 최신 커밋이 있으면 사용자 확인 후 fast-forward 갱신, 별도 폴더 빌드 및 합성 테스트를 실행합니다. 성공했을 때만 본체를 교체하고 기존 EXE를 백업합니다. 인증은 기존 Git Credential Manager를 사용하며 프로그램이 비밀번호나 토큰을 저장하지 않습니다. 병원 정책을 변경하거나 다운로드 실행 제한을 우회하지 않습니다. 환자 데이터는 업데이트에 사용하지 않습니다. 런처는 자체 자동 교체하지 않습니다. 실행기 Windows 검증은 아직 수행하지 않았습니다.
