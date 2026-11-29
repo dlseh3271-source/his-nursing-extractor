@@ -15,8 +15,9 @@ namespace HisNursing
     internal static class App
     {
         [STAThread]
-        internal static void Main()
+        internal static void Main(string[] args)
         {
+            if (StartupUpdate.Handle(args)) return;
             new Application().Run(new MainWindow());
         }
     }
@@ -35,7 +36,7 @@ namespace HisNursing
 
         internal MainWindow()
         {
-            Title = "HIS Nursing Extractor 0.2.10";
+            Title = "HIS Nursing Extractor 0.2.11";
             Width = 790;
             Height = 555;
             MinWidth = 590;

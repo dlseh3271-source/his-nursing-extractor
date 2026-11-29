@@ -35,6 +35,18 @@ if ($Target -in 'Tests', 'All') {
     & "$bin\HIS Nursing Extractor.Tests.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 }
+if ($Target -in 'App', 'All') {
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $commit = & git -C $root rev-parse HEAD
+        if ($LASTEXITCODE -eq 0 -and $commit -match '^[0-9a-f]{40} = Join-Path $root 'release'
+    New-Item -ItemType Directory -Path $release -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $bin 'HIS Nursing Extractor.exe') -Destination $release -Force
+}
+) {
+            $commit | Set-Content -LiteralPath (Join-Path $bin 'built-commit.txt') -Encoding ASCII
+        }
+    }
+}
 if ($PrepareRelease) {
     $release = Join-Path $root 'release'
     New-Item -ItemType Directory -Path $release -Force | Out-Null
