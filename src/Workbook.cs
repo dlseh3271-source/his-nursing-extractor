@@ -64,6 +64,7 @@ namespace HisNursing
         private static void Write(string directory, string fileName, Capture capture)
         {
             var all = capture.Notes.OrderByDescending(x => x.Stamp).Select(x => new ReportNote(x)).ToArray();
+            var summaryNotes = all.Where(x => !x.IsTransfusionEvent).ToArray();
 
             var summary = new Sheet(directory, "summary", new[] { 28, 40, 40, 40 }, 4, 0);
             var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 74 }, 1, 1);
@@ -74,14 +75,15 @@ namespace HisNursing
             summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, "");
             summary.Row(0, "추출 일지 수", capture.Notes.Count, capture.Status, "");
             summary.Header("항목", "N · 나이트", "D · 데이", "E · 이브닝");
-            foreach (var day in all.GroupBy(x => x.Note.Stamp.Date))
+            foreach (var day in summaryNotes.GroupBy(x => x.Note.Stamp.Date))
             {
                 summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "", "");
                 var byShift = day.ToLookup(x => Classifier.Shift(x.Note.Stamp));
                 WriteRegularSection(summary, Enumerable.Range(0, 3).Select(shift => byShift[shift].Where(x => x.Regular).ToArray()).ToArray());
                 WriteOtherSection(summary, Enumerable.Range(0, 3).Select(shift => byShift[shift].Where(x => !x.Regular).ToArray()).ToArray());
             }
-            if (all.Length == 0) summary.Row(MutedStyle, capture.Status, "", "", "");
+            if (summaryNotes.Length == 0)
+                summary.Row(MutedStyle, all.Length == 0 ? capture.Status : "정리할 일지 없음", "", "", "");
 
             raw.Header("작성 날짜", "작성시간", "작성자", "소속", "정규일지 여부", "간호일지 전체 원문", "UIA 항목 전체 텍스트");
             detail.Header("작성 날짜", "작성시간", "작성자", "원래 간호진단",
@@ -115,6 +117,8 @@ namespace HisNursing
                 "추출 상태", "분류 확인 필요", "처리시간 (초)", "확인 사항", "확인한 목록 요소", "파싱 확인 필요", "날짜 확인 필요");
             int regularCount = all.Count(x => x.Regular);
             var issues = new List<string> { "HIS에서 조회해 둔 현재 목록을 기준으로 추출했습니다." };
+            int excludedEvents = all.Length - summaryNotes.Length;
+            if (excludedEvents > 0) issues.Add("정리본에서 수혈 관련 기타 일지 " + excludedEvents + "건을 제외했습니다.");
             if (!capture.FullListEnumerated) issues.Add("전체 목록 열거를 확인하지 못했습니다.");
             if (capture.UnknownDates != 0) issues.Add("작성 날짜를 확인하지 못한 항목은 건수에 표시했습니다.");
             if (capture.Unparsed.Count != 0) issues.Add("기간 내 작성자 또는 본문을 분리하지 못한 항목은 원문 탭에 표시했습니다.");
@@ -259,12 +263,15 @@ namespace HisNursing
         {
             internal readonly Note Note;
             internal readonly bool Regular;
+            internal readonly bool IsTransfusionEvent;
             internal readonly Classification[] Classifications;
             internal ReportNote(Note note)
             {
                 Note = note;
                 Regular = note.Regular;
-                Classifications = Classifier.Classify(note.Body).ToArray();
+                bool hasTransfusion = Classifier.IsTransfusionChart(note.Body) || Classifier.IsTransfusionChart(note.ElementText);
+                IsTransfusionEvent = !Regular && hasTransfusion;
+                Classifications = IsTransfusionEvent ? new Classification[0] : Classifier.Classify(note.Body, hasTransfusion).ToArray();
             }
         }
 

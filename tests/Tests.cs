@@ -258,6 +258,14 @@ namespace HisNursing
                 "routine omission retains pain, transfers, actual devices and oxygen");
             Assert(Classifier.Classify("suction 시행함 (가상 소견: 혈성 분비물).").Any(), "distinct clinical findings preserved");
             Assert(Classifier.Classify("배액량 측정함 (가상: 25 mL).").Any(), "actual drainage measurement preserved");
+            Assert(!Classifier.Classify("수혈 시작 전 확인함. 이상 반응 없음. 수혈을 완료함.").Any(),
+                "the whole transfusion chart is absent from Other, including continuation lines");
+            Assert(!Classifier.Classify("Blood transfusion started.\nNo reaction noted.").Any() &&
+                !Classifier.Classify("수 혈 예정임.").Any(), "English and spaced transfusion terms");
+            var regularWithTransfusion = Classifier.Classify("간호진단: 낙상위험. 수혈 중 Ventilator FiO2 40%. JP drain 유지 중. 보호자에게 설명함.").ToArray();
+            Assert(regularWithTransfusion.Length == 1 && regularWithTransfusion[0].Category == 5,
+                "preserve a separate named finding but remove the transfusion sentence and all Other for that chart");
+            Assert(!Classifier.Classify("이상 반응 없음.", true).Any(), "transfusion in the chart title also suppresses Other");
 
 
 
@@ -286,7 +294,8 @@ namespace HisNursing
                 capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상C", Unit = "예시",
                     Body = "JP drain 유지 중. 보호자 교육함. 항생제를 투여함. 네뷸라이저 시행함." });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddMinutes(15), Author = "가상D", Unit = "예시", Body = "낙상위험. PCA 유지 중." });
-                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(3).AddMinutes(30), Author = "가상E", Unit = "예시", Body = "수혈을 시행함. 간호사정: 낙상위험 평가함. crust 생김." });
+                capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(3).AddMinutes(30), Author = "가상E", Unit = "예시",
+                    Body = "간호사정: 낙상위험 평가함. crust 생김.", ElementText = "수혈 일지\n간호사정: 낙상위험 평가함. crust 생김." });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(9).AddMinutes(5), Author = "가상F", Unit = "예시", Body = "[간호진단] 낙상 위험. arterial line 유지 중." });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상A", Unit = "예시", Body = shortBody });
                 capture.Notes.Add(new Note { Stamp = date.AddDays(1).AddHours(19), Author = "가상B", Unit = "예시", Body = longBody });
@@ -323,11 +332,11 @@ namespace HisNursing
                     var noteHeaders = summaryRows.Skip(4).SelectMany(x => x.Elements(s + "c")).Where(cell =>
                         System.Text.RegularExpressions.Regex.IsMatch(cell.Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}  ·  ")).ToArray();
                     string[][] expectedHeaders = {
-                        new[] { "2026-11-03 00:15  ·  가상D", "2026-11-03 03:30  ·  가상E" },
+                        new[] { "2026-11-03 00:15  ·  가상D" },
                         new[] { "2026-11-03 09:05  ·  가상F", "2026-11-02 09:00  ·  가상C" },
                         new[] { "2026-11-03 19:00  ·  가상A", "2026-11-03 19:00  ·  가상B" }
                     };
-                    Assert(noteHeaders.Length == 6, "each note header is emitted once");
+                    Assert(noteHeaders.Length == 5, "each visible note header is emitted once");
                     for (int shift = 0; shift < 3; shift++)
                         Assert(noteHeaders.Where(cell => ((string)cell.Attribute("r"))[0] == 'B' + shift)
                             .Select(cell => cell.Value).SequenceEqual(expectedHeaders[shift]), "newest first within shift " + shift);
@@ -335,8 +344,13 @@ namespace HisNursing
                         summaryRows[6].Elements(s + "c").Skip(1).Select(cell => cell.Value).SequenceEqual(expectedHeaders.Select(x => x[0])),
                         "regular notes for all three shifts start on the same row");
                     Assert(summaryRows.Any(row => row.Elements(s + "c").Skip(1).Select(cell => cell.Value)
-                        .SequenceEqual(new[] { "기타 일지 · 1건", "기타 일지 · 0건", "기타 일지 · 1건" })),
-                        "other notes share a section below the regular notes");
+                        .SequenceEqual(new[] { "기타 일지 · 0건", "기타 일지 · 0건", "기타 일지 · 1건" })),
+                        "other notes share a section and exclude the entire transfusion event");
+                    var detail = Read(zip, "xl/worksheets/sheet3.xml");
+                    Assert(!detail.Descendants(s + "t").Any(x => x.Value == "가상E" || x.Value.Contains("수혈")),
+                        "excluded transfusion event does not leak into classification detail");
+                    Assert(raw.Descendants(s + "t").Any(x => x.Value == "수혈 일지\n간호사정: 낙상위험 평가함. crust 생김."),
+                        "excluded transfusion event remains intact in the original notes");
                     Assert(summaryRows[7].Elements(s + "c").Select(cell => cell.Value)
                         .SequenceEqual(new[] { "1. 신체보호대 적용", "기재없음", "기재없음", "기재없음" }),
                         "missing observations are explicit in all duties");

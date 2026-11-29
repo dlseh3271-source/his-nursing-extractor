@@ -144,7 +144,20 @@ namespace HisNursing
             return false;
         }
 
-        internal static IEnumerable<Classification> Classify(string body)
+        private static readonly Regex Transfusion = new Regex(@"수\s*혈|(?<![a-z])transfus(?:e[ds]?|ing|ions?)(?![a-z])", Options);
+
+        internal static bool IsTransfusionChart(string text)
+        {
+            return text != null && Transfusion.IsMatch(text);
+        }
+
+        internal static IEnumerable<Classification> Classify(string body, bool omitOther = false)
+        {
+            omitOther = omitOther || IsTransfusionChart(body);
+            return ClassifyStatements(body).Where(item => !omitOther || item.Category != OtherCategory);
+        }
+
+        private static IEnumerable<Classification> ClassifyStatements(string body)
         {
             string diagnosis = "";
             int section = 0;
@@ -174,7 +187,7 @@ namespace HisNursing
                     intervention.Success ? trimmed.Substring(intervention.Length) :
                     heading.Success ? heading.Groups[1].Value : trimmed;
                 // Filter before both category and Other emission; retain heading context above.
-                if (IsRoutineExcluded(content)) continue;
+                if (IsRoutineExcluded(content) || IsTransfusionChart(text)) continue;
                 // Patient transfers are events, not part of a preceding pain diagnosis.
                 if (IsPatientMovement(content))
                 {
