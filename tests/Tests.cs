@@ -24,7 +24,9 @@ namespace HisNursing
                 ParseNotes();
                 VerifyDateRangeAndRegistration();
                 ClassifyNotes();
+                CompareShifts();
                 WriteWorkbook();
+                WriteComparisonWorkbook();
                 Console.WriteLine("PASS {0} assertions", assertions);
                 return 0;
             }
@@ -317,6 +319,86 @@ namespace HisNursing
             }
         }
 
+        private static void CompareShifts()
+        {
+            var pain = Classifier.ClassifyForReport("급성통증.\n간호사정: 통증 점수 3.\n간호중재: 처방에 의해 약물 투여함.\nPCA 유지중임.\n간호교육: 진통제 교육함.\n간호진단: 감염위험\n간호중재: 처방에 의해 약물 투여함.\n낙상위험.", false);
+            Assert(pain.Any(x => x.Category == 1 && x.Text.Contains("통증 점수")) &&
+                pain.Count(x => x.Category == 1 && x.Text.Contains("처방에 의해 약물 투여함")) == 1 &&
+                pain.Count(x => x.Category == Classifier.OtherCategory && x.Text.Contains("처방에 의해 약물 투여함")) == 1 &&
+                !pain.Any(x => x.Category == 1 && x.Text.Contains("교육")) &&
+                !pain.Any(x => x.Category == Classifier.PainCategory),
+                "merge pain assessment and intervention only; non-pain medication stays in Other");
+            Assert(Classifier.ClassifyForReport("감염위험. 처방에 의해 항생제를 투여함. 낙상위험.", false)
+                .All(x => x.Category != 1), "infection medicine does not enter PCA");
+            Assert(Classifier.ClassifyForReport("급성통증. PCA 유지중임. 낙상위험.", false)
+                .Count(x => x.Category == 1 && x.Text.Contains("PCA")) == 1, "PCA does not duplicate in merged category");
+
+            Func<string, Classification[]> read = text => Classifier.ClassifyForReport(text, false);
+            var line = ShiftComparison.Align(new[] { read("A-line 유지중임."), read("A-line 유지중임(위치 Lt dorsalis)."),
+                read("Aline 유지중임.") }, new[] { true, true, true }).Single();
+            Assert(line.Items.All(x => x != null) && line.Different && line.Suggestion.Contains("N·E: A-line 부위 추가(Lt dorsalis)"),
+                "A-line variants aligned with missing-site hint for N and E");
+            var skin = ShiftComparison.Align(new[] { read("욕창 부위 확인함."), read("욕창부위확인함(위치 sacrum)."),
+                read("욕창부위확인함.") }, new[] { true, true, true }).Single();
+            Assert(skin.Items.All(x => x != null && x.Category == 8) && skin.Different &&
+                skin.Suggestion.Contains("N·E: 욕창 부위 추가(sacrum)"), "pressure-site check stays in category 9 and suggests site");
+            var vent = ShiftComparison.Align(new[] { read("Ventilator 유지중임."), read("Ventilator 유지중임 (mode PC/AC, FiO2 40%)."),
+                read("Ventilator 유지중임 (FiO2 35%).") }, new[] { true, true, true }).Single();
+            Assert(vent.Items.All(x => x != null) && vent.Suggestion.Contains("N·E: Vent mode 추가(PC/AC)") &&
+                !vent.Suggestion.Contains("FiO2"), "vent mode only");
+            var conflict = ShiftComparison.Align(new[] { read("A-line 유지중임(위치 Lt radial)."),
+                read("A-line 유지중임(위치 Rt radial)."), read("Aline 유지중임.") }, new[] { true, true, true }).Single();
+            Assert(conflict.Different && conflict.Suggestion.Contains("상이") && !conflict.Suggestion.Contains("추가("),
+                "conflicting sites require manual verification");
+            var ordered = ShiftComparison.Align(new[] {
+                read("항생제를 투여함. 보호자 교육함."), read("보호자 교육함. 항생제를 투여함."),
+                read("항생제를 투여함. 보호자 교육함.") }, new[] { true, true, true });
+            Assert(ordered.Length == 2 && ordered.All(x => x.Items.All(y => y != null) && !x.Different),
+                "identical statements align despite different source order");
+            var numeric = ShiftComparison.Align(new[] { read("GCS 3/T/5."), read("GCS 4/T/5."), read("GCS 3/T/5.") },
+                new[] { true, true, true });
+            Assert(numeric.Any(x => x.Different) && numeric.All(x => string.IsNullOrEmpty(x.Suggestion)),
+                "different clinical scores are not suggested as corrections");
+            Assert(!Classifier.ReportCategories.Contains(Classifier.PainCategory) &&
+                Classifier.ReportNumber(Classifier.OtherCategory) == 11, "eleven visible categories after merge");
+        }
+
+        private static void WriteComparisonWorkbook()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "his-nursing-compare-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                DateTime date = new DateTime(2026, 11, 2);
+                var capture = new Capture { Patient = "0012345", StartDate = date, EndDate = date, FullListEnumerated = true };
+                string common = "낙상위험. 감염위험. 처방에 의해 항생제를 투여함.";
+                capture.Notes.Add(new Note { Stamp = date.AddHours(2), Author = "가상N", Body = common + " A-line 유지중임. 욕창부위확인함. Ventilator 유지중임." });
+                capture.Notes.Add(new Note { Stamp = date.AddHours(9), Author = "가상D", Body = common + " Ventilator 유지중임 (mode PC/AC, FiO2 40%). A-line 유지중임(위치 Lt dorsalis). 욕창부위확인함(위치 sacrum)." });
+                capture.Notes.Add(new Note { Stamp = date.AddHours(18), Author = "가상E", Body = common + " 욕창부위확인함. Aline 유지중임. Ventilator 유지중임." });
+                string file = Workbook.Save(root, capture);
+                using (var zip = ZipFile.OpenRead(file))
+                {
+                    XNamespace s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+                    var sheet = Read(zip, "xl/worksheets/sheet1.xml");
+                    var rows = sheet.Descendants(s + "row").ToArray();
+                    var line = rows.Single(row => row.Elements(s + "c").Any(x => x.Value.Contains("A-line 부위 추가")));
+                    Assert(line.Elements(s + "c").Count(x => x.Value.Contains("유지중임") && (string)x.Attribute("s") == "11") == 3 &&
+                        line.Elements(s + "c").Any(x => ((string)x.Attribute("r")).StartsWith("E") && x.Value.Contains("N·E:")),
+                        "bold all three differing records and put target-specific hint in right-hand column");
+                    var abx = rows.Single(row => row.Elements(s + "c").Count(x => x.Value == "처방에 의해 항생제를 투여함.") == 3);
+                    Assert(abx.Elements(s + "c").Where(x => x.Value.Contains("항생제")).All(x => (string)x.Attribute("s") != "11"),
+                        "same antibiotic phrase is aligned and not bold");
+                    var styles = Read(zip, "xl/styles.xml");
+                    Assert((string)styles.Root.Element(s + "cellXfs").Attribute("count") == "13" &&
+                        (string)styles.Root.Element(s + "cellXfs").Elements(s + "xf").ElementAt(11).Attribute("fontId") == "3",
+                        "difference style references bold font");
+                    Assert(Read(zip, "xl/worksheets/sheet2.xml").Descendants(s + "t").Any(x => x.Value == capture.Notes[1].Body),
+                        "original note remains exactly unchanged");
+                }
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         private static void WriteWorkbook()
         {
             string root = Path.Combine(Path.GetTempPath(), "his-nursing-synthetic-" + Guid.NewGuid().ToString("N"));
@@ -365,7 +447,7 @@ namespace HisNursing
                     Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
                     var summaryRows = overview.Descendants(s + "row").ToArray();
                     Assert(summaryRows[3].Elements(s + "c").Select(x => x.Value)
-                        .SequenceEqual(new[] { "항목", "N · 나이트", "D · 데이", "E · 이브닝" }), "category and three adjacent shift columns");
+                        .SequenceEqual(new[] { "항목", "N · 나이트", "D · 데이", "E · 이브닝", "수정 제안 (실제 확인 후 반영)" }), "category and three adjacent shift columns");
                     var noteHeaders = summaryRows.Skip(4).SelectMany(x => x.Elements(s + "c")).Where(cell =>
                         System.Text.RegularExpressions.Regex.IsMatch(cell.Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}  ·  ")).ToArray();
                     string[][] expectedHeaders = {
@@ -392,11 +474,11 @@ namespace HisNursing
                         .SequenceEqual(new[] { "1. 신체보호대 적용", "기재없음", "기재없음", "기재없음" }),
                         "missing observations are explicit in all duties");
                     Assert(summaryRows[8].Elements(s + "c").Select(cell => cell.Value)
-                        .SequenceEqual(new[] { "2. PCA", "PCA 유지 중.", "기재없음", "기재없음" }),
+                        .SequenceEqual(new[] { "2. PCA / 급성통증", "PCA 유지 중.", "기재없음", "기재없음" }),
                         "PCA occupies the same row for all duties");
                     Assert(summaryRows[9].Elements(s + "c").Select(cell => cell.Value)
                         .SequenceEqual(new[] { "3. Pupil size / Reflex / GCS", "기재없음", "기재없음", "Pupil 3/3 mm." }) &&
-                        summaryRows[10].Elements(s + "c").Single().Value == "GCS 4/T/4.",
+                        summaryRows[10].Elements(s + "c").Select(x => x.Value).SequenceEqual(new[] { "기재없음", "기재없음", "GCS 4/T/4." }),
                         "multiline findings continue without shifting subsequent categories");
                     Assert(rows[1].Elements(s + "c").Single(x => (string)x.Attribute("r") == "E2").Value == "정규" &&
                         rows[3].Elements(s + "c").Single(x => (string)x.Attribute("r") == "E4").Value == "정규",

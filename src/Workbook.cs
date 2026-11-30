@@ -19,6 +19,8 @@ namespace HisNursing
         private const int MutedStyle = 3;
         private const int CategoryStyle = 4;
         private const int NoteHeaderStyle = 10;
+        private const int DifferenceStyle = 11;
+        private const int SuggestionStyle = 12;
 
         internal static string Save(string root, Capture capture)
         {
@@ -66,7 +68,7 @@ namespace HisNursing
             var all = capture.Notes.OrderByDescending(x => x.Stamp).Select(x => new ReportNote(x)).ToArray();
             var summaryNotes = all.Where(x => !x.IsTransfusionEvent).ToArray();
 
-            var summary = new Sheet(directory, "summary", new[] { 28, 40, 40, 40 }, 4, 0);
+            var summary = new Sheet(directory, "summary", new[] { 28, 40, 40, 40, 48 }, 4, 0);
             var raw = new Sheet(directory, "raw", new[] { 15, 13, 19, 24, 15, 74, 74 }, 1, 1);
             var detail = new Sheet(directory, "detail", new[] { 15, 13, 18, 28, 32, 65, 18, 18 }, 1, 1);
             var results = new Sheet(directory, "results", new[] { 17, 15, 15, 16, 15, 16, 30, 18, 15, 72, 17, 20, 20 }, 1, 1);
@@ -74,7 +76,7 @@ namespace HisNursing
             summary.Header("환자 등록번호", "시작일", "종료일", "");
             summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, "");
             summary.Row(0, "추출 일지 수", capture.Notes.Count, capture.Status, "");
-            summary.Header("항목", "N · 나이트", "D · 데이", "E · 이브닝");
+            summary.Header("항목", "N · 나이트", "D · 데이", "E · 이브닝", "수정 제안 (실제 확인 후 반영)");
             foreach (var day in summaryNotes.GroupBy(x => x.Note.Stamp.Date))
             {
                 summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "", "");
@@ -109,7 +111,7 @@ namespace HisNursing
                 foreach (var item in entry.Classifications)
                     detail.Row(item.Review || item.State == "상태 표현 확인 필요" ? 5 : 0,
                         note.Stamp.Date, time, note.Author, item.Diagnosis,
-                        (item.Category + 1) + ". " + Classifier.Categories[item.Category], item.Text,
+                        Classifier.ReportNumber(item.Category) + ". " + Classifier.Categories[item.Category], item.Text,
                         item.Review || item.State == "상태 표현 확인 필요" ? "확인 필요" : "", item.State);
             }
 
@@ -176,17 +178,35 @@ namespace HisNursing
                     notes.Select(note => note == null
                         ? new SummaryCell("정규일지 없음", MutedStyle)
                         : new SummaryCell(NoteHeading(note.Note), NoteHeaderStyle)).ToArray());
-                for (int category = 0; category < Classifier.Categories.Length; category++)
+                foreach (int category in Classifier.ReportCategories)
                 {
-                    var lines = notes.Select(note => note == null ? new string[0] :
-                        CategoryLines(note.Classifications.Where(x => x.Category == category), note.Note.Stamp).ToArray()).ToArray();
-                    int rows = Math.Max(1, lines.Max(shift => shift.Length));
-                    for (int row = 0; row < rows; row++)
+                    var columns = notes.Select(note => note == null ? new Classification[0] :
+                        note.Classifications.Where(x => x.Category == category).ToArray()).ToArray();
+                    var aligned = ShiftComparison.Align(columns, notes.Select(note => note != null).ToArray());
+                    if (aligned.Length == 0)
                     {
-                        var label = row == 0 ? new SummaryCell(CategoryHeading(category), CategoryStyle) : null;
-                        var values = lines.Select(shift => row < shift.Length ? new SummaryCell(shift[row], 0) :
-                            row == 0 ? new SummaryCell("기재없음", MutedStyle) : null).ToArray();
-                        summary.ShiftRow(label, values);
+                        summary.ShiftRow(new SummaryCell(CategoryHeading(category), CategoryStyle),
+                            notes.Select(note => new SummaryCell(note == null ? "정규일지 없음" : "기재없음", MutedStyle)).ToArray());
+                        continue;
+                    }
+                    bool first = true;
+                    foreach (var row in aligned)
+                    {
+                        var lines = row.Items.Select((item, shift) => item == null ? new string[0] :
+                            CategoryLines(new[] { item }, notes[shift].Note.Stamp).ToArray()).ToArray();
+                        var suggestions = string.IsNullOrEmpty(row.Suggestion) ? new string[0] : SummarySegments(row.Suggestion).ToArray();
+                        int count = Math.Max(1, Math.Max(lines.Max(x => x.Length), suggestions.Length));
+                        for (int line = 0; line < count; line++)
+                        {
+                            var label = first ? new SummaryCell(CategoryHeading(category), CategoryStyle) : null;
+                            first = false;
+                            var cells = lines.Select((parts, shift) =>
+                                line < parts.Length ? new SummaryCell(parts[line], row.Different ? DifferenceStyle : 0) :
+                                line == 0 && notes[shift] != null ? new SummaryCell("기재없음", row.Different ? DifferenceStyle : MutedStyle) :
+                                line == 0 ? new SummaryCell("정규일지 없음", MutedStyle) : null).ToList();
+                            if (line < suggestions.Length) cells.Add(new SummaryCell(suggestions[line], SuggestionStyle));
+                            summary.ShiftRow(label, cells.ToArray());
+                        }
                     }
                 }
             }
@@ -225,7 +245,7 @@ namespace HisNursing
             return stamp + "  ·  " + note.Author;
         }
 
-        private static string CategoryHeading(int category) { return (category + 1) + ". " + Classifier.Categories[category]; }
+        private static string CategoryHeading(int category) { return Classifier.ReportNumber(category) + ". " + Classifier.Categories[category]; }
 
         internal static IEnumerable<string> CategoryLines(IEnumerable<Classification> classifications, DateTime stamp)
         {
@@ -307,7 +327,7 @@ namespace HisNursing
  </fills>
  <borders count='1'><border><left/><right/><top/><bottom/><diagonal/></border></borders>
  <cellStyleXfs count='1'><xf numFmtId='0' fontId='0' fillId='0' borderId='0'/></cellStyleXfs>
- <cellXfs count='11'>
+ <cellXfs count='13'>
   <xf numFmtId='0' fontId='0' fillId='0' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='top' wrapText='1'/></xf>
   <xf numFmtId='0' fontId='1' fillId='2' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='center' wrapText='1'/></xf>
   <xf numFmtId='0' fontId='0' fillId='3' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='top' wrapText='1'/></xf>
@@ -319,6 +339,8 @@ namespace HisNursing
   <xf numFmtId='164' fontId='0' fillId='4' borderId='0' xfId='0' applyNumberFormat='1' applyAlignment='1'><alignment vertical='top'/></xf>
   <xf numFmtId='49' fontId='0' fillId='0' borderId='0' xfId='0' applyNumberFormat='1'/>
   <xf numFmtId='0' fontId='3' fillId='5' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='center' wrapText='1'/></xf>
+  <xf numFmtId='0' fontId='3' fillId='0' borderId='0' xfId='0' applyFont='1' applyAlignment='1'><alignment vertical='top' wrapText='1'/></xf>
+  <xf numFmtId='0' fontId='3' fillId='4' borderId='0' xfId='0' applyFont='1' applyFill='1' applyAlignment='1'><alignment vertical='top' wrapText='1'/></xf>
  </cellXfs>
  <cellStyles count='1'><cellStyle name='Normal' xfId='0' builtinId='0'/></cellStyles>
 </styleSheet>");

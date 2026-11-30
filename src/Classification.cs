@@ -9,6 +9,7 @@ namespace HisNursing
     {
         internal int Category;
         internal string Diagnosis, Text, State;
+        internal int Section; // 0 flattened, 1 assessment, 2 intervention, 3 other explicit section
         internal bool Review;
         internal bool MedicationAdministration;
         internal bool PatientMovement;
@@ -17,20 +18,22 @@ namespace HisNursing
     internal static class Classifier
     {
         internal static readonly string[] Categories = {
-            "신체보호대 적용", "PCA", "Pupil size / Reflex / GCS", "산소 / Ventilator",
+            "신체보호대 적용", "PCA / 급성통증", "Pupil size / Reflex / GCS", "산소 / Ventilator",
             "Foley catheter", "Drain", "조직관류저하: 신장", "Intubation / 인공기도",
             "피부손상 / 피부손상위험", "혈관 카테터", "급성통증", "기타 간호기록"
         };
 
         internal const int PainCategory = 10;
         internal const int OtherCategory = 11;
+        internal static IEnumerable<int> ReportCategories { get { return Enumerable.Range(0, Categories.Length).Where(x => x != PainCategory); } }
+        internal static int ReportNumber(int category) { return category == OtherCategory ? 11 : category + 1; }
 
         private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         private static readonly Regex[] Rules = {
             new Regex(@"신체\s*보호대|(?<![a-z])restraints?(?![a-z])", Options),
             new Regex(@"(?<![a-z])(?:(?:IV|epidural)\s*[- ]?)?(?:PCA|PCEA)(?![a-z])|patient[\s-]*controlled\s+analgesia|자가\s*통증\s*조절|무통\s*(?:주사|주입(?:기|장치)?)", Options),
             new Regex(@"pupils?|(?<![a-z])(?:light\s*)?reflex(?:es)?(?![a-z])|동공|대광\s*반사|빛\s*반사|(?<![a-z])GCS(?![a-z])|의식\s*수준|사지\s*근력|(?:상지|하지)\s*근력|muscle\s*(?:power|strength)", Options),
-            new Regex(@"room\s*air|nasal\s*cannula|simple\s*mask|reservoir\s*mask|산소|인공\s*호흡기|ventilator|(?<![a-z])(?:HFNC|FiO[2₂]|PEEP)(?![a-z])", Options),
+            new Regex(@"room\s*air|nasal\s*cannula|simple\s*mask|reservoir\s*mask|산소|인공\s*호흡기|(?<![a-z])vent(?:ilator)?(?![a-z])|(?<![a-z])(?:HFNC|FiO[2₂]|PEEP)(?![a-z])", Options),
             new Regex(@"foley|유치\s*도뇨관|유치\s*카테터", Options),
             new Regex(@"percutaneous\s+(?:(?:catheter|pigtail)\s+)?drain(?:age)?|(?<![a-z])(?:JP\s*[- ]?\s*drain(?:age)?|drains?|hemo\s*[- ]?\s*vac|EVD|PCD)(?![a-z])|배액\s*관", Options),
             new Regex(@"(?:신장|신조직|renal).{0,18}(?:조직\s*)?관류|조직\s*관류.{0,20}(?:신장|신조직|renal)", Options),
@@ -83,6 +86,16 @@ namespace HisNursing
         // Standalone diagnosis titles delimit the flattened BESTCare record.
         private static readonly Regex OtherDiagnosisTitle = new Regex(
             @"^(?:비효율적기도청결|비효과적기도청결|비효율적호흡양상|가스교환장애|출혈위험(?:성)?|조직관류저하(?::|：)?(?:뇌|신장|말초|심장)|신체기동성장애|활동지속성장애|영양불균형|배뇨장애|변비|설사|흡인위험(?:성)?|불안|만성통증|수면양상장애|고체온|저체온|체액과다|체액부족|자가간호결핍)(?:[.。])?$", Options);
+        private static readonly Regex BareDiagnosisSuffix = new Regex(
+            @"^(?:[가-힣]{1,35}(?:[:：][가-힣]{1,12})?)(?:위험(?:성)?|장애|결핍|불균형|저하|부족|과다|통증|감염)$", Options);
+
+        private static bool IsBareDiagnosisTitle(string text)
+        {
+            string label = CompactRoutineText(text).Trim('[', ']', '<', '>', '(', ')', '-', '·', '•');
+            return RoutineDiagnosis.IsMatch(label) || OtherDiagnosisTitle.IsMatch(label) ||
+                BareDiagnosisSuffix.IsMatch(label);
+        }
+
         private static readonly Regex PainEvidence = new Regex(
             @"급성\s*통증|진통제|통증\s*(?:사정|평가|완화|조절|호소|점수|강도|재평가|부위|확인)|(?<![a-z])(?:NRS|VAS|CPOT|analgesic[s]?)(?![a-z])", Options);
         private static readonly Regex MovementPlace = new Regex(
@@ -187,8 +200,7 @@ namespace HisNursing
                 string label = (heading.Success ? heading.Groups[1].Value : trimmed).Trim().Trim('[', ']', '<', '>', '(', ')', '.', '。', ' ', '-', '·', '•');
                 bool bareInfection = InfectionDiagnosis.IsMatch(label);
                 bool boundary = heading.Success || pendingHeading || bareInfection ||
-                    AcutePainHeading.IsMatch(trimmed) || RoutineDiagnosis.IsMatch(CompactRoutineText(trimmed)) ||
-                    OtherDiagnosisTitle.IsMatch(CompactRoutineText(trimmed));
+                    AcutePainHeading.IsMatch(trimmed) || IsBareDiagnosisTitle(trimmed);
                 if (boundary)
                 {
                     infection = bareInfection ? label : null;
@@ -223,6 +235,27 @@ namespace HisNursing
         internal static Classification[] ClassifyForReport(string body, bool omitOther)
         {
             var items = Classify(body, omitOther).ToList();
+            // Merge the pain category, avoiding only cross-category duplicates.
+            // Repeated original statements within a single category are preserved.
+            var originalPca = items.Where(x => x.Category == 1).ToList();
+            foreach (var item in items.Where(x => x.Category == PainCategory).ToArray())
+            {
+                if (AcuteDiagnosisTitle.IsMatch(item.Text.Trim().TrimEnd('.', '。')) || Diagnosis.IsMatch(item.Text.Trim()))
+                {
+                    items.Remove(item);
+                    continue;
+                }
+                var existing = originalPca.FirstOrDefault(x => x.Text == item.Text &&
+                    x.Diagnosis == item.Diagnosis && x.Section == item.Section);
+                if (existing != null)
+                {
+                    existing.MedicationAdministration |= item.MedicationAdministration;
+                    existing.Review |= item.Review;
+                    originalPca.Remove(existing);
+                    items.Remove(item);
+                }
+                else item.Category = 1;
+            }
             foreach (var check in AntibioticChecks(body))
             {
                 // The positive statement is usually already in Other. Preserve it
@@ -233,41 +266,52 @@ namespace HisNursing
             return items.ToArray();
         }
 
+        private static readonly Regex PressureSiteCheck = new Regex(@"^\s*욕창\s*(?:부위|위치)(?:를|을)?\s*(?:확인|사정|관찰)\s*함(?:\s*[.。]|\s*\(|\s*$)", Options);
+        private static readonly Regex AcuteDiagnosisTitle = new Regex(@"^(?:(?:.{1,120}관련된\s*)?급성\s*통증)$", Options);
+
         private static IEnumerable<Classification> ClassifyStatements(string body)
         {
             string diagnosis = "";
             int section = 0;
             int position = 0, lastPca = -10, lastAcute = -10;
             bool catheterContext = false;
-            foreach (var source in SentenceBoundary.Split(body))
+            bool pendingHeading = false;
+            foreach (var source in SentenceBoundary.Split(body ?? ""))
             {
                 if (string.IsNullOrWhiteSpace(source)) continue;
                 position++;
                 string text = source;
                 string trimmed = text.Trim();
                 var heading = Diagnosis.Match(trimmed);
-                if (heading.Success || AcutePainHeading.IsMatch(trimmed) || RoutineDiagnosis.IsMatch(CompactRoutineText(trimmed)) ||
-                    OtherDiagnosisTitle.IsMatch(CompactRoutineText(trimmed)))
+                string title = (heading.Success ? heading.Groups[1].Value : trimmed).Trim().Trim('<', '>', '[', ']', '(', ')', '.', '。', ' ', '-', '·', '•');
+                bool isHeading = heading.Success || pendingHeading || AcuteDiagnosisTitle.IsMatch(title) ||
+                    InfectionDiagnosis.IsMatch(title) || IsBareDiagnosisTitle(trimmed);
+                if (isHeading)
                 {
-                    diagnosis = heading.Success ? heading.Groups[1].Value : trimmed.Trim('<', '>', '[', ']', '(', ')', '.', '。', ' ');
+                    diagnosis = title;
+                    pendingHeading = heading.Success && title.Length == 0;
                     section = 0;
                     lastPca = -10;
-                    lastAcute = AcutePain.IsMatch(diagnosis) ? position : -10;
+                    lastAcute = AcuteDiagnosisTitle.IsMatch(diagnosis) ? position : -10;
                     catheterContext = false;
+                    if (pendingHeading) continue;
                 }
                 var assessment = Assessment.Match(trimmed);
                 var intervention = Intervention.Match(trimmed);
+                var explicitAction = ExplicitIntervention.Match(trimmed);
                 if (assessment.Success) section = 1;
-                if (intervention.Success) section = 2;
+                else if (explicitAction.Success) section = 2;
+                else if (intervention.Success) section = 3;
                 string content = assessment.Success ? trimmed.Substring(assessment.Length) :
                     intervention.Success ? trimmed.Substring(intervention.Length) :
                     heading.Success ? heading.Groups[1].Value : trimmed;
+                if (content.Length == 0) continue;
                 // Filter before both category and Other emission; retain heading context above.
                 if (IsRoutineExcluded(content) || IsTransfusionChart(text)) continue;
                 // Patient transfers are events, not part of a preceding pain diagnosis.
                 if (IsPatientMovement(content))
                 {
-                    yield return new Classification { Category = OtherCategory, Text = text, Diagnosis = diagnosis,
+                    yield return new Classification { Category = OtherCategory, Text = text, Diagnosis = diagnosis, Section = section,
                         State = "", PatientMovement = true };
                     continue;
                 }
@@ -287,33 +331,35 @@ namespace HisNursing
                 bool medication = !MedicationNotGiven.IsMatch(text) &&
                     ((nebulizer && NebulizerGiven.IsMatch(text)) ||
                     (MedicationGiven.IsMatch(text) && (nebulizer || !matches.Contains(3) || MedicationClue.IsMatch(text))));
-                string[] skin = !heading.Success && section != 2
+                string[] skin = !isHeading && PressureSiteCheck.IsMatch(content)
+                    ? new[] { text }
+                    : !isHeading && section != 2 && section != 3
                     ? ObservedSkin(assessment.Success ? trimmed.Substring(assessment.Length) : text, section == 1).ToArray()
                     : new string[0];
                 bool review = matches.Count + (skin.Length == 0 ? 0 : 1) > 1;
                 // Keep device-specific findings in their original category; pain medication
                 // and pain interventions belong to the dedicated pain section.
-                bool pain = PainEvidence.IsMatch(content) ||
-                    (AcutePain.IsMatch(diagnosis) && (medication || (matches.Count == 0 && skin.Length == 0)));
+                bool pain = AcuteDiagnosisTitle.IsMatch(diagnosis) && section != 3 &&
+                    (PainEvidence.IsMatch(content) || medication || (matches.Count == 0 && skin.Length == 0));
                 if (pain)
-                    yield return new Classification { Category = PainCategory, Text = text, Diagnosis = diagnosis, State = "", MedicationAdministration = medication };
+                    yield return new Classification { Category = PainCategory, Text = text, Diagnosis = diagnosis, Section = section, State = "", MedicationAdministration = medication };
                 else if (medication)
-                    yield return new Classification { Category = OtherCategory, Text = text, Diagnosis = diagnosis, State = "", MedicationAdministration = true };
+                    yield return new Classification { Category = OtherCategory, Text = text, Diagnosis = diagnosis, Section = section, State = "", MedicationAdministration = true };
                 if (!pain && !medication && matches.Count == 0 && skin.Length == 0)
                 {
-                    yield return new Classification { Category = OtherCategory, Text = text, Diagnosis = diagnosis, State = "",
+                    yield return new Classification { Category = OtherCategory, Text = text, Diagnosis = diagnosis, Section = section, State = "",
                         Review = (trimmed.StartsWith("간호진단", StringComparison.Ordinal) && !heading.Success) ||
                             (!intervention.Success && (RenalContext.IsMatch(text) || text.IndexOf("catheter", StringComparison.OrdinalIgnoreCase) >= 0)) };
                     continue;
                 }
                 foreach (string finding in skin)
-                    yield return new Classification { Category = 8, Text = finding, Diagnosis = diagnosis, State = "", Review = review };
+                    yield return new Classification { Category = 8, Text = finding, Diagnosis = diagnosis, Section = section, State = "", Review = review };
                 foreach (int category in matches)
                 {
                     string state = "";
                     if (category != 6 && category != 2 && matches.Count == 1)
                         state = ReadExplicitState(text);
-                    yield return new Classification { Category = category, Text = text, Diagnosis = diagnosis, Review = review || contextualPca, State = state };
+                    yield return new Classification { Category = category, Text = text, Diagnosis = diagnosis, Section = section, Review = review || contextualPca, State = state };
                 }
             }
         }

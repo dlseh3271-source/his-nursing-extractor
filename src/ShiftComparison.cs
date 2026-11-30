@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace HisNursing
+{
+    // Compare statements, not their ordinal positions. Suggestions are local review
+    // hints only; a different chart is never evidence of the patient's actual state.
+    internal static class ShiftComparison
+    {
+        private const RegexOptions Opt = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        private static readonly Regex Prefix = new Regex(@"^\s*[\[<(]?\s*(?:간호\s*(?:진단(?:명)?|사정|행위|중재|수행|계획|교육|평가|목표)|사정|중재)\s*[:：\]>)]\s*", Opt);
+        private static readonly Regex Arterial = new Regex(@"(?<![a-z])(?:a\s*[-‐–]?\s*line|arter(?:ial|y)\s*(?:line|catheter))(?![a-z])|동맥\s*(?:라인|카테터|관)", Opt);
+        private static readonly Regex Central = new Regex(@"(?<![a-z])(?:c\s*[-‐–]?\s*line|cvc|central\s*(?:line|venous\s*catheter))(?![a-z])|중심\s*정맥\s*관", Opt);
+        private static readonly Regex Vent = new Regex(@"(?<![a-z])vent(?:ilator)?(?![a-z])|인공\s*호흡기", Opt);
+        private static readonly Regex Mode = new Regex(@"(?<![a-z])(?:vent(?:ilator)?\s*)?mode\s*[:：=]?\s*(?<v>[a-z][a-z0-9+/-]*(?:\s*/\s*[a-z][a-z0-9+/-]*)?|[가-힣]+)", Opt);
+        private static readonly Regex KnownMode = new Regex(@"(?<![a-z])(?:PC\s*/\s*AC|VC\s*/\s*AC|A\s*/\s*C|PCV|VCV|PSV|SIMV(?:\s*[-/]\s*(?:PC|VC))?|CPAP|PRVC|APRV|AC\s*/\s*(?:PC|VC)|SPONT)(?![a-z])", Opt);
+        private static readonly Regex Field = new Regex(@"(?<k>삽입\s*부위|부위|위치|종류|규격|크기|깊이|길이|삽입일)\s*[:：=]?\s+(?<v>[^,;()\r\n]+?)(?=\s+(?:삽입\s*부위|부위|위치|종류|규격|크기|깊이|길이|삽입일)\s*[:：=]?|[,;()]|$)|(?<k>삽입\s*부위|부위|위치|종류|규격|크기|깊이|길이|삽입일)\s*[:：=]\s*(?<v>[^,;()\r\n]+)", Opt);
+        private static readonly Regex Anatomy = new Regex(@"(?<![a-z])(?:(?:Lt|Rt|left|right)\.?\s*)?(?:dorsalis(?:\s+pedis)?|dosalis|radial|femoral|brachial|jugular|subclavian|sacrum|coccyx|heel|buttock|trochanter|IJV)(?![a-z])|(?:좌측|우측)?\s*(?:천골|미골|발뒤꿈치|엉덩이)", Opt);
+        private static readonly Regex Uncertain = new Regex(@"(?:미상|불명|확인\s*필요|기재\s*없음|없음|아님|예정|계획|중단|제거|발관|보류)|\b(?:unknown|none|not|removed|discontinued|planned)\b", Opt);
+        private static readonly Regex Parameter = new Regex(@"(?:FiO[2₂]|PEEP|PS|PIP|TV|VT|RR|I:E|PC|Pinsp|Ti)\s*[:：=]?\s*[\d.]+%?", Opt);
+        private static readonly Regex Parentheses = new Regex(@"\([^()]*\)", Opt);
+        private static readonly Regex AntibioticRecord = new Regex(
+            @"항생제\s*(?:를|을|가)?\s*(?:투여|투약)\s*(?:함|하였음|중(?:임)?|완료(?:함)?|[:：]\s*기재없음)", Opt);
+        private static readonly Regex NeuroGcs = new Regex(@"(?<![a-z])GCS(?![a-z])|Glasgow\s*Coma\s*Scale", Opt);
+        private static readonly Regex NeuroPupil = new Regex(@"pupil|동공", Opt);
+        private static readonly Regex NeuroReflex = new Regex(@"reflex|빛\s*반사|대광\s*반사", Opt);
+        private static readonly Regex NeuroPower = new Regex(@"사지\s*근력|상지\s*근력|하지\s*근력|muscle\s*(?:power|strength)", Opt);
+        private static readonly Regex PainScore = new Regex(@"(?<![a-z])(?:NRS|VAS|CPOT)(?![a-z])", Opt);
+
+        internal sealed class AlignedRow
+        {
+            internal readonly Classification[] Items = new Classification[3];
+            internal bool Different;
+            internal string Suggestion;
+        }
+
+        private static string Plain(string text)
+        {
+            return Prefix.Replace((text ?? "").Trim(), "").Trim();
+        }
+
+        private static string Canonical(string text)
+        {
+            text = Arterial.Replace(Plain(text), "aline");
+            text = Central.Replace(text, "cline");
+            text = Vent.Replace(text, "ventilator");
+            text = Regex.Replace(text, @"항생제\s*(?:를|을)?\s*(?:투여|투약)", "항생제투여", Opt);
+            text = Regex.Replace(text, @"(?:유지|적용)\s*중(?:임|이다)?", m => m.Value.StartsWith("유지", StringComparison.Ordinal) ? "유지중" : "적용중", Opt);
+            text = Regex.Replace(text, @"\b(Lt|Rt)\.", "$1", Opt);
+            return Regex.Replace(text.Trim().TrimEnd('.', '。'), @"\s+", "").ToLowerInvariant();
+        }
+
+        private static string Subject(Classification item)
+        {
+            string text = Plain(item.Text);
+            if (item.Category == 9)
+            {
+                // Do not equate distinct catheter types or a sentence naming several lines.
+                var names = new List<string>();
+                if (Arterial.IsMatch(text)) names.Add("A-line");
+                if (Central.IsMatch(text)) names.Add("CVC");
+                if (Regex.IsMatch(text, @"(?<![a-z])PICC(?![a-z])", Opt)) names.Add("PICC");
+                return names.Count == 1 ? names[0] : "";
+            }
+            if (item.Category == 3 && Vent.IsMatch(text)) return "Vent";
+            if (item.Category == 8 && Regex.IsMatch(text, @"욕창|pressure\s*(?:injury|ulcer)", Opt)) return "욕창";
+            if (item.Category == 8)
+            {
+                Match skin = Regex.Match(text, @"redness|erosion|crust|발적|미란|가피|상처|수포|찰과상", Opt);
+                return skin.Success ? skin.Value : "";
+            }
+            if (item.Category == 4 && Regex.IsMatch(text, @"Foley|유치\s*도뇨관", Opt)) return "Foley";
+            if (item.Category == 5)
+            {
+                Match drain = Regex.Match(text, @"JP\s*[- ]?\s*drain|Hemovac|PCD|EVD|배액\s*관|drain", Opt);
+                return drain.Success ? drain.Value : "";
+            }
+            if (item.Category == 7)
+            {
+                Match airway = Regex.Match(text, @"ETT|E[- ]?tube|기관내관|tracheostomy|기관절개관|T[- ]?cannula", Opt);
+                return airway.Success ? airway.Value : "";
+            }
+            if (item.Category == 0) return "신체보호대";
+            if (item.Category == 1 && Regex.IsMatch(text, @"PCA|PCEA|무통", Opt)) return "PCA";
+            if (item.Category == Classifier.OtherCategory && AntibioticRecord.IsMatch(text)) return "항생제 투여";
+            if (item.Category == 2)
+            {
+                var labels = new[] { NeuroGcs, NeuroPupil, NeuroReflex, NeuroPower };
+                var names = new[] { "GCS", "Pupil", "Reflex", "사지근력" };
+                var hits = Enumerable.Range(0, labels.Length).Where(i => labels[i].IsMatch(text)).ToArray();
+                if (hits.Length == 1) return names[hits[0]];
+            }
+            if (item.Category == 1 && PainScore.IsMatch(text)) return PainScore.Match(text).Value.ToUpperInvariant();
+            if (item.PatientMovement || item.MedicationAdministration) return "";
+            return "기록";
+        }
+
+        private static string ModeValue(string text)
+        {
+            var explicitMode = Mode.Match(text);
+            if (explicitMode.Success && !Uncertain.IsMatch(explicitMode.Groups["v"].Value))
+                return explicitMode.Groups["v"].Value.Trim();
+            var known = KnownMode.Match(text);
+            return known.Success ? known.Value.Trim() : "";
+        }
+
+        private static Dictionary<string, string> Fields(Classification item)
+        {
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            string text = Plain(item.Text);
+            string subject = Subject(item);
+            if (subject.Length == 0 || subject == "항생제 투여" || Uncertain.IsMatch(text) ||
+                new[] { "GCS", "Pupil", "Reflex", "사지근력", "NRS", "VAS", "CPOT" }.Contains(subject)) return fields;
+            if (subject == "Vent")
+            {
+                string mode = ModeValue(text);
+                if (mode.Length != 0) fields["mode"] = mode;
+                return fields; // FiO2 and all other ventilator settings are never suggested.
+            }
+            foreach (Match m in Field.Matches(text))
+            {
+                string key = Regex.Replace(m.Groups["k"].Value, @"\s+", "");
+                if (key == "위치" || key == "삽입부위") key = "부위";
+                string value = m.Groups["v"].Value.Trim().TrimEnd('.', '。');
+                if (value.Length == 0 || value.Length > 70 || Uncertain.IsMatch(value) ||
+                    Regex.IsMatch(value, @"확인함|관찰함|사정함|유지중|유지함|적용함|투여함", Opt)) continue;
+                string prior;
+                if (fields.TryGetValue(key, out prior) && Canonical(prior) != Canonical(value))
+                    fields[key] = ""; // ambiguous repeated value
+                else fields[key] = value;
+            }
+            if (!fields.ContainsKey("부위"))
+            {
+                var sites = Anatomy.Matches(text).Cast<Match>().Select(x => x.Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (sites.Length == 1) fields["부위"] = sites[0];
+            }
+            return fields;
+        }
+
+        private static string Core(Classification item)
+        {
+            string text = Plain(item.Text);
+            string subject = Subject(item);
+            if (subject.Length == 0) return Canonical(text);
+            if (new[] { "항생제 투여", "GCS", "Pupil", "Reflex", "사지근력", "NRS", "VAS", "CPOT" }.Contains(subject))
+                return subject;
+            // Only strip recognized detail fragments, not an unrelated intervention or a negation.
+            text = Parentheses.Replace(text, m => Field.IsMatch(m.Value) || Anatomy.IsMatch(m.Value) ||
+                (subject == "Vent" && (Mode.IsMatch(m.Value) || KnownMode.IsMatch(m.Value) || Parameter.IsMatch(m.Value))) ? "" : m.Value);
+            if (subject == "Vent")
+            {
+                text = Mode.Replace(text, "");
+                text = KnownMode.Replace(text, "");
+                text = Parameter.Replace(text, "");
+            }
+            else
+            {
+                text = Field.Replace(text, m => Regex.IsMatch(m.Groups["v"].Value, @"확인함|관찰함|사정함|유지중|유지함|적용함", Opt) ? m.Value : "");
+                if (subject != "기록") text = Anatomy.Replace(text, "");
+            }
+            return Canonical(text.Trim(' ', ',', ';', '(', ')', '.'));
+        }
+
+        private static string Context(Classification item)
+        {
+            string value = Canonical(item.Diagnosis ?? "");
+            if (Regex.IsMatch(value, @"^(?:감염|감염(?:의)?위험(?:성)?)$", Opt)) return "감염";
+            return value;
+        }
+
+        private static bool Compatible(Classification a, Classification b)
+        {
+            if (a.PatientMovement || b.PatientMovement) return false; // independent events, not repeated care.
+            if (a.Category != b.Category) return false;
+            if (a.Section != 0 && b.Section != 0 && a.Section != b.Section) return false;
+            string x = Context(a), y = Context(b);
+            return x.Length == 0 || y.Length == 0 || x == y;
+        }
+
+        private static bool Fits(AlignedRow row, Classification item, bool exact)
+        {
+            return row.Items.Where(x => x != null).All(x => Compatible(x, item) &&
+                (exact ? Canonical(x.Text) == Canonical(item.Text) :
+                    Subject(x).Length != 0 && Subject(x) == Subject(item) && Core(x) == Core(item)));
+        }
+
+        internal static AlignedRow[] Align(Classification[][] columns, bool[] hasNote)
+        {
+            var rows = new List<AlignedRow>();
+            // Exact matches first, so differences in sentence order do not misalign them.
+            for (int s = 0; s < 3; s++)
+                foreach (var item in columns[s].OrderByDescending(x => x.MedicationAdministration))
+                {
+                    var row = rows.FirstOrDefault(x => x.Items[s] == null && Fits(x, item, true));
+                    if (row == null && !item.PatientMovement)
+                    {
+                        // An identical statement should share a row even if a diagnosis title
+                        // differs, but only when there is no ambiguous duplicate in either shift.
+                        var same = rows.Where(x => x.Items[s] == null && x.Items.Where(y => y != null)
+                            .All(y => !y.PatientMovement && Canonical(y.Text) == Canonical(item.Text))).ToArray();
+                        if (same.Length == 1 && columns.All(col => col.Count(y => !y.PatientMovement &&
+                            Canonical(y.Text) == Canonical(item.Text)) <= 1)) row = same[0];
+                    }
+                    if (row == null) { row = new AlignedRow(); rows.Add(row); }
+                    row.Items[s] = item;
+                }
+
+            // Join only uniquely compatible detail variants, never two records from the same shift.
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (row.Items.All(x => x != null)) continue;
+                var candidates = rows.Where(other => other != row &&
+                    Enumerable.Range(0, 3).All(s => row.Items[s] == null || other.Items[s] == null) &&
+                    other.Items.Where(x => x != null).All(x => Fits(row, x, false))).ToArray();
+                if (candidates.Length == 0) continue;
+                if (Enumerable.Range(0, 3).Any(s => candidates.Count(x => x.Items[s] != null) > 1)) continue;
+                // Check mutually compatible candidate rows and avoid one-to-many matching.
+                if (candidates.Any(other => rows.Any(third => third != row && third != other &&
+                    Enumerable.Range(0, 3).All(s => other.Items[s] == null || third.Items[s] == null) &&
+                    third.Items.Where(x => x != null).All(x => Fits(other, x, false)) &&
+                    Enumerable.Range(0, 3).Any(s => third.Items[s] != null && row.Items[s] != null)))) continue;
+                foreach (var other in candidates)
+                {
+                    if (other.Items.Where(x => x != null).All(x => Fits(row, x, false)) &&
+                        Enumerable.Range(0, 3).All(s => row.Items[s] == null || other.Items[s] == null))
+                    {
+                        for (int s = 0; s < 3; s++) if (row.Items[s] == null) row.Items[s] = other.Items[s];
+                        rows.Remove(other);
+                        if (rows.IndexOf(row) < i) i = rows.IndexOf(row);
+                    }
+                }
+            }
+            foreach (var row in rows)
+            {
+                var values = Enumerable.Range(0, 3).Where(s => hasNote[s]).Select(s =>
+                    row.Items[s] == null ? "" : Canonical(row.Items[s].Text)).ToArray();
+                row.Different = values.Distinct(StringComparer.Ordinal).Count() > 1;
+                row.Suggestion = Suggest(row, hasNote, columns);
+            }
+            return rows.OrderByDescending(row => row.Items.Any(x => x != null && x.MedicationAdministration)).ToArray();
+        }
+
+        private static string Suggest(AlignedRow row, bool[] hasNote, Classification[][] columns)
+        {
+            var present = row.Items.Where(x => x != null).ToArray();
+            if (present.Length < 2 || !row.Different || present.Any(x => Uncertain.IsMatch(x.Text))) return "";
+            string subject = Subject(present[0]);
+            if (subject.Length == 0 || present.Any(x => Subject(x) != subject || Core(x) != Core(present[0])) ||
+                present.Any(x => present.Any(y => !Compatible(x, y)))) return "";
+            // Multiple same-subject entries in a shift may represent different devices/sites.
+            if (columns.Any(col => col.Count(x => Subject(x) == subject && Core(x) == Core(present[0])) > 1))
+                return "동일 항목 복수 기록: 대상 확인 필요";
+            // Prefer the longest statement with a documented mode for the vent exception.
+            var reference = present.OrderByDescending(x => subject == "Vent" && Fields(x).ContainsKey("mode"))
+                .ThenByDescending(x => Plain(x.Text).Length).First();
+            var referenceFields = Fields(reference);
+            var notes = new List<string>();
+            string displaySubject = subject == "기록" ? Plain(present.OrderBy(x => Plain(x.Text).Length).First().Text).TrimEnd('.', '。') : subject;
+            if (displaySubject.Length > 65) displaySubject = displaySubject.Substring(0, 65) + "…";
+            string[] shifts = { "N", "D", "E" };
+            foreach (var field in referenceFields)
+            {
+                if (string.IsNullOrWhiteSpace(field.Value)) continue;
+                var known = present.Select(x => Fields(x)).Where(x => x.ContainsKey(field.Key))
+                    .Select(x => x[field.Key]).ToArray();
+                if (known.Any(string.IsNullOrWhiteSpace) || known.Select(Canonical).Distinct().Count() > 1)
+                {
+                    notes.Add(displaySubject + " " + field.Key + " 상이: 실제 확인");
+                    continue;
+                }
+                var missing = Enumerable.Range(0, 3).Where(s => hasNote[s] && row.Items[s] != null &&
+                    !Fields(row.Items[s]).ContainsKey(field.Key)).Select(s => shifts[s]).ToArray();
+                if (missing.Length > 0)
+                    notes.Add(string.Join("·", missing) + ": " + displaySubject + " " + field.Key + " 추가(" + field.Value + ") · 실제 확인");
+            }
+            return string.Join("\n", notes);
+        }
+    }
+}
