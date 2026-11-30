@@ -76,7 +76,7 @@ namespace HisNursing
             summary.Header("환자 등록번호", "시작일", "종료일", "");
             summary.Row(0, capture.Patient, capture.StartDate, capture.EndDate, "");
             summary.Row(0, "추출 일지 수", capture.Notes.Count, capture.Status, "");
-            summary.Header("항목", "N · 나이트", "D · 데이", "E · 이브닝", "수정 제안 (실제 확인 후 반영)");
+            summary.Header("항목", "N · 나이트", "D · 데이", "E · 이브닝", "수정 제안");
             foreach (var day in summaryNotes.GroupBy(x => x.Note.Stamp.Date))
             {
                 summary.Header(day.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "", "", "");

@@ -391,9 +391,9 @@ namespace HisNursing
             // Other shifts are reference records, not proof of the patient's state.
             // If the two full details disagree, do not pick one as the answer.
             if (peers.Any(x => Uncertain.IsMatch(DetailSuffix(x.Text))) || Canonical(peers[0].Text) != Canonical(peers[1].Text))
-                return prompt + " · 다른 근무 기록 상이, 실제 확인";
+                return prompt + " · 다른 근무 기록 상이";
             var reference = peers.OrderByDescending(x => Plain(x.Text).Length).First();
-            return shift + ": " + main + " " + DetailSuffix(reference.Text) + " 추가 필요 · 실제 확인";
+            return shift + ": " + main + " " + DetailSuffix(reference.Text) + " 추가 필요";
         }
 
         private static string Suggest(AlignedRow row, bool[] hasNote, Classification[][] columns)
@@ -409,7 +409,7 @@ namespace HisNursing
                 present.Any(x => present.Any(y => !Compatible(x, y)))) return "";
             // Align different sites for review, but never suggest copying another site's details.
             var sites = present.Where(x => SiteValue(x).Length != 0).Select(x => SiteKey(x, SiteValue(x))).Distinct().ToArray();
-            if (sites.Length > 1) return subject + " 부위 상이: 실제 확인";
+            if (sites.Length > 1) return subject + " 부위 상이";
             // Multiple same-subject entries in a shift may represent different devices/sites.
             if (columns.Any(col => col.Count(x => SameMain(x, present[0]) ||
                 (Subject(x) == subject && Core(x) == Core(present[0]))) > 1))
@@ -433,7 +433,7 @@ namespace HisNursing
                     known.Select(Canonical).Distinct().Count() > 1;
                 if (known.Any(string.IsNullOrWhiteSpace) || conflicting)
                 {
-                    notes.Add(displaySubject + " " + field.Key + " 상이: 실제 확인");
+                    notes.Add(displaySubject + " " + field.Key + " 상이");
                     continue;
                 }
                 var missing = Enumerable.Range(0, 3).Where(s => hasNote[s] && row.Items[s] != null &&
@@ -442,7 +442,7 @@ namespace HisNursing
                 if (subject == "욕창" && new[] { "가로", "세로", "깊이", "길이", "크기" }.Contains(field.Key) &&
                     (sites.Length != 1 || present.Any(x => SiteValue(x).Length == 0))) continue;
                 if (missing.Length > 0)
-                    notes.Add(string.Join("·", missing) + ": " + displaySubject + " " + field.Key + " 추가(" + field.Value + ") · 실제 확인");
+                    notes.Add(string.Join("·", missing) + ": " + displaySubject + " " + field.Key + " 추가(" + field.Value + ")");
             }
             return string.Join("\n", notes);
         }

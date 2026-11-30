@@ -402,6 +402,7 @@ namespace HisNursing
             var whole = ShiftComparison.Align(new[] {
                 read("Foley catheter 유지 중임 (Fr : 18 Fr)."), read("Foley catheter 유지 중임."),
                 read("Foley catheter 유지 중임 (Fr : 18 Fr).") }, new[] { true, true, true }).Single();
+            Assert(!whole.Suggestion.Contains("실제 확인"), "suggestion has no redundant suffix");
             Assert(whole.Different && whole.Suggestion.Contains("D: Foley catheter 유지 중임 (Fr : 18 Fr) 추가 필요"),
                 "whole missing parentheses get the full matching detail suggestion");
             var wholeConflict = ShiftComparison.Align(new[] {
@@ -513,7 +514,7 @@ namespace HisNursing
                     Assert(raw.Descendants(s + "pane").Any() && raw.Descendants(s + "autoFilter").Any(), "freeze and filter");
                     var summaryRows = overview.Descendants(s + "row").ToArray();
                     Assert(summaryRows[3].Elements(s + "c").Select(x => x.Value)
-                        .SequenceEqual(new[] { "항목", "N · 나이트", "D · 데이", "E · 이브닝", "수정 제안 (실제 확인 후 반영)" }), "category and three adjacent shift columns");
+                        .SequenceEqual(new[] { "항목", "N · 나이트", "D · 데이", "E · 이브닝", "수정 제안" }), "category and three adjacent shift columns");
                     var noteHeaders = summaryRows.Skip(4).SelectMany(x => x.Elements(s + "c")).Where(cell =>
                         System.Text.RegularExpressions.Regex.IsMatch(cell.Value, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}  ·  ")).ToArray();
                     string[][] expectedHeaders = {
