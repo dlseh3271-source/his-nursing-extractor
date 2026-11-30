@@ -52,6 +52,43 @@ namespace HisNursing
             return Regex.Replace(text.Trim().TrimEnd('.', '。'), @"\s+", "").ToLowerInvariant();
         }
 
+        private static string MainText(string text)
+        {
+            string main = Plain(text).TrimEnd('.', '。', '!', '?', ' ', '\t', '\r', '\n');
+            // Strip whole trailing detail groups, including nested unit labels such as (cm).
+            while (main.Length != 0 && (main[main.Length - 1] == ')' || main[main.Length - 1] == '）'))
+            {
+                int depth = 0, start = -1;
+                for (int i = main.Length - 1; i >= 0; i--)
+                {
+                    char ch = main[i];
+                    if (ch == ')' || ch == '）') depth++;
+                    else if (ch == '(' || ch == '（')
+                    {
+                        depth--;
+                        if (depth == 0) { start = i; break; }
+                    }
+                }
+                if (start <= 0 || depth != 0) break;
+                string remaining = main.Substring(0, start).TrimEnd(' ', '\t', '\r', '\n', '.', '。');
+                if (remaining.Length == 0) break;
+                main = remaining;
+            }
+            return main;
+        }
+
+        internal static string MainKey(string text)
+        {
+            return Canonical(MainText(text));
+        }
+
+        private static bool SameMain(Classification a, Classification b)
+        {
+            if (a.PatientMovement || b.PatientMovement || a.Category != b.Category) return false;
+            string key = MainKey(a.Text);
+            return key.Length != 0 && key == MainKey(b.Text);
+        }
+
         private static string Subject(Classification item)
         {
             string text = Plain(item.Text);
@@ -68,8 +105,8 @@ namespace HisNursing
             if (item.Category == 8 && Regex.IsMatch(text, @"욕창|pressure\s*(?:injury|ulcer)", Opt)) return "욕창";
             if (item.Category == 8)
             {
-                Match skin = Regex.Match(text, @"redness|erosion|crust|발적|미란|가피|상처|수포|찰과상", Opt);
-                return skin.Success ? skin.Value : "";
+                Match skin = Regex.Match(text, @"redness|erosion|crust|ecchymosis|erythema|abrasion|excoriation|laceration|blister|eschar|maceration|bruis(?:e|ing)|발적|미란|가피|상처|수포|찰과상|홍반|열상|짓무름|멍", Opt);
+                return skin.Success ? skin.Value.ToLowerInvariant() : "기록";
             }
             if (item.Category == 4 && Regex.IsMatch(text, @"Foley|유치\s*도뇨관", Opt)) return "Foley";
             if (item.Category == 5)
@@ -106,6 +143,9 @@ namespace HisNursing
             return known.Success ? known.Value.Trim() : "";
         }
 
+        private static readonly Regex Dimensions = new Regex(
+            @"(?<k>가로|세로|깊이|길이|크기)\s*(?:\(\s*(?<u>cm|mm)\s*\))?\s*[:：=]\s*(?<v>\d+(?:\.\d+)?)(?:\s*(?<unit>cm|mm))?(?=\s*(?:[,;)]|$))", Opt);
+
         private static Dictionary<string, string> Fields(Classification item)
         {
             var fields = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -131,6 +171,20 @@ namespace HisNursing
                     fields[key] = ""; // ambiguous repeated value
                 else fields[key] = value;
             }
+            // Unit labels may themselves be parenthesized inside the detail group.
+            foreach (Match m in Dimensions.Matches(text))
+            {
+                string unit = m.Groups["unit"].Success ? m.Groups["unit"].Value : m.Groups["u"].Value;
+                if (unit.Length == 0) continue;
+                string key = m.Groups["k"].Value;
+                string value = m.Groups["v"].Value + " " + unit;
+                string previous;
+                if (fields.TryGetValue(key, out previous) && Canonical(previous) != Canonical(value))
+                    fields[key] = "";
+                else fields[key] = value;
+            }
+            string explicitSite = SiteValue(item);
+            if (explicitSite.Length != 0) fields["부위"] = explicitSite;
             if (!fields.ContainsKey("부위"))
             {
                 var sites = Anatomy.Matches(text).Cast<Match>().Select(x => x.Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -141,7 +195,7 @@ namespace HisNursing
 
         private static string Core(Classification item)
         {
-            string text = Plain(item.Text);
+            string text = MainText(item.Text);
             string subject = Subject(item);
             if (subject.Length == 0) return Canonical(text);
             if (new[] { "항생제 투여", "GCS", "Pupil", "Reflex", "사지근력", "NRS", "VAS", "CPOT" }.Contains(subject))
@@ -181,9 +235,10 @@ namespace HisNursing
 
         private static bool Fits(AlignedRow row, Classification item, bool exact)
         {
-            return row.Items.Where(x => x != null).All(x => Compatible(x, item) &&
-                (exact ? Canonical(x.Text) == Canonical(item.Text) :
-                    Subject(x).Length != 0 && Subject(x) == Subject(item) && Core(x) == Core(item)));
+            return row.Items.Where(x => x != null).All(x =>
+                exact ? Compatible(x, item) && Canonical(x.Text) == Canonical(item.Text) :
+                    SameMain(x, item) || (Compatible(x, item) && Subject(x).Length != 0 &&
+                        Subject(x) == Subject(item) && Core(x) == Core(item)));
         }
 
         internal static AlignedRow[] Align(Classification[][] columns, bool[] hasNote)
@@ -207,32 +262,13 @@ namespace HisNursing
                     row.Items[s] = item;
                 }
 
-            // Join only uniquely compatible detail variants, never two records from the same shift.
-            for (int i = 0; i < rows.Count; i++)
-            {
-                var row = rows[i];
-                if (row.Items.All(x => x != null)) continue;
-                var candidates = rows.Where(other => other != row &&
-                    Enumerable.Range(0, 3).All(s => row.Items[s] == null || other.Items[s] == null) &&
-                    other.Items.Where(x => x != null).All(x => Fits(row, x, false))).ToArray();
-                if (candidates.Length == 0) continue;
-                if (Enumerable.Range(0, 3).Any(s => candidates.Count(x => x.Items[s] != null) > 1)) continue;
-                // Check mutually compatible candidate rows and avoid one-to-many matching.
-                if (candidates.Any(other => rows.Any(third => third != row && third != other &&
-                    Enumerable.Range(0, 3).All(s => other.Items[s] == null || third.Items[s] == null) &&
-                    third.Items.Where(x => x != null).All(x => Fits(other, x, false)) &&
-                    Enumerable.Range(0, 3).Any(s => third.Items[s] != null && row.Items[s] != null)))) continue;
-                foreach (var other in candidates)
-                {
-                    if (other.Items.Where(x => x != null).All(x => Fits(row, x, false)) &&
-                        Enumerable.Range(0, 3).All(s => row.Items[s] == null || other.Items[s] == null))
-                    {
-                        for (int s = 0; s < 3; s++) if (row.Items[s] == null) row.Items[s] = other.Items[s];
-                        rows.Remove(other);
-                        if (rows.IndexOf(row) < i) i = rows.IndexOf(row);
-                    }
-                }
-            }
+            // First join unique same-site variants, then all unique equal main sentences,
+            // and finally the previous semantic matches (e.g. GCS or antibiotic states).
+            // Never collapse two statements from the same shift.
+            while (MergeOne(rows, (a, b) => SameMain(a, b) && SameSite(a, b))) { }
+            while (MergeOne(rows, SameMain)) { }
+            while (MergeOne(rows, (a, b) => SameMain(a, b) ||
+                (Compatible(a, b) && Subject(a).Length != 0 && Subject(a) == Subject(b) && Core(a) == Core(b)))) { }
             foreach (var row in rows)
             {
                 var values = Enumerable.Range(0, 3).Where(s => hasNote[s]).Select(s =>
@@ -243,15 +279,71 @@ namespace HisNursing
             return rows.OrderByDescending(row => row.Items.Any(x => x != null && x.MedicationAdministration)).ToArray();
         }
 
+        private static bool SlotsOverlap(AlignedRow a, AlignedRow b)
+        {
+            return Enumerable.Range(0, 3).Any(s => a.Items[s] != null && b.Items[s] != null);
+        }
+
+        private static bool CanMerge(AlignedRow a, AlignedRow b, Func<Classification, Classification, bool> match)
+        {
+            return a != b && !SlotsOverlap(a, b) && a.Items.Where(x => x != null).All(x =>
+                b.Items.Where(y => y != null).All(y => match(x, y)));
+        }
+
+        private static bool MergeOne(List<AlignedRow> rows, Func<Classification, Classification, bool> match)
+        {
+            foreach (var row in rows.ToArray())
+            {
+                var candidates = rows.Where(other => CanMerge(row, other, match)).ToArray();
+                if (Enumerable.Range(0, 3).Any(s => candidates.Count(x => x.Items[s] != null) > 1)) continue;
+                foreach (var other in candidates)
+                {
+                    // A reciprocal one-to-many match is ambiguous. Keep records separate.
+                    if (rows.Any(third => third != row && third != other &&
+                        SlotsOverlap(row, third) && CanMerge(other, third, match))) continue;
+                    for (int s = 0; s < 3; s++) if (row.Items[s] == null) row.Items[s] = other.Items[s];
+                    rows.Remove(other);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Full location list, including commas within a location value. A following
+        // labeled field or the outer closing parenthesis ends the location.
+        private static readonly Regex Site = new Regex(
+            @"(?:삽입\s*부위|부위|위치)\s*(?:[:：=]\s*|\s+)(?<v>[^()\r\n]+?)(?=\s*(?:[,;]\s*(?:가로|세로|깊이|크기|종류|규격|길이|상세\s*내용|삽입일|부위|위치)\s*(?:\([^()]*\))?\s*[:：=]|[;)]|$))", Opt);
+
+        private static string SiteValue(Classification item)
+        {
+            var m = Site.Match(Plain(item.Text));
+            if (!m.Success) return "";
+            string value = m.Groups["v"].Value.Trim().TrimEnd('.', '。', ',', ';');
+            if (value.Length == 0 || Uncertain.IsMatch(value) || Regex.IsMatch(value, @"확인함|관찰함|사정함|유지중|유지함|적용함", Opt))
+                return "";
+            return value;
+        }
+
+        private static bool SameSite(Classification a, Classification b)
+        {
+            string x = SiteValue(a), y = SiteValue(b);
+            return x.Length != 0 && y.Length != 0 && Canonical(x) == Canonical(y);
+        }
+
         private static string Suggest(AlignedRow row, bool[] hasNote, Classification[][] columns)
         {
             var present = row.Items.Where(x => x != null).ToArray();
             if (present.Length < 2 || !row.Different || present.Any(x => Uncertain.IsMatch(x.Text))) return "";
             string subject = Subject(present[0]);
-            if (subject.Length == 0 || present.Any(x => Subject(x) != subject || Core(x) != Core(present[0])) ||
+            if (subject.Length == 0 || present.Any(x => Subject(x) != subject ||
+                (!SameMain(present[0], x) && Core(x) != Core(present[0]))) ||
                 present.Any(x => present.Any(y => !Compatible(x, y)))) return "";
+            // Align different sites for review, but never suggest copying another site's details.
+            var sites = present.Select(SiteValue).Where(x => x.Length != 0).Select(Canonical).Distinct().ToArray();
+            if (sites.Length > 1) return subject + " 부위 상이: 실제 확인";
             // Multiple same-subject entries in a shift may represent different devices/sites.
-            if (columns.Any(col => col.Count(x => Subject(x) == subject && Core(x) == Core(present[0])) > 1))
+            if (columns.Any(col => col.Count(x => SameMain(x, present[0]) ||
+                (Subject(x) == subject && Core(x) == Core(present[0]))) > 1))
                 return "동일 항목 복수 기록: 대상 확인 필요";
             // Prefer the longest statement with a documented mode for the vent exception.
             var reference = present.OrderByDescending(x => subject == "Vent" && Fields(x).ContainsKey("mode"))
@@ -273,6 +365,9 @@ namespace HisNursing
                 }
                 var missing = Enumerable.Range(0, 3).Where(s => hasNote[s] && row.Items[s] != null &&
                     !Fields(row.Items[s]).ContainsKey(field.Key)).Select(s => shifts[s]).ToArray();
+                // Measurements from a different or unspecified skin site must not be reused.
+                if (subject == "욕창" && new[] { "가로", "세로", "깊이", "길이", "크기" }.Contains(field.Key) &&
+                    (sites.Length != 1 || present.Any(x => SiteValue(x).Length == 0))) continue;
                 if (missing.Length > 0)
                     notes.Add(string.Join("·", missing) + ": " + displaySubject + " " + field.Key + " 추가(" + field.Value + ") · 실제 확인");
             }

@@ -355,6 +355,41 @@ namespace HisNursing
                 read("항생제를 투여함. 보호자 교육함.") }, new[] { true, true, true });
             Assert(ordered.Length == 2 && ordered.All(x => x.Items.All(y => y != null) && !x.Different),
                 "identical statements align despite different source order");
+            // Synthetic examples: nested unit parentheses and site lists are details,
+            // not separate main statements or patient-specific source records.
+            string ulcerA = "욕창 있음 (부위 : Lt. heel, 가로(Cm) : 3 cm, 세로(Cm) : 2 cm, 깊이(Cm) : 1 cm, 상세내용 : 예시).";
+            string ulcerB = "욕창 있음 (부위 : Lt.heel, 가로(Cm) : 3 cm, 세로(Cm) : 2 cm, 상세내용 : 예시).";
+            Assert(ShiftComparison.MainKey(ulcerA) == ShiftComparison.MainKey(ulcerB) &&
+                ShiftComparison.MainKey(ulcerA) == ShiftComparison.MainKey("욕창 있음."),
+                "nested units do not change the main key");
+            var ulcerRows = ShiftComparison.Align(new[] { read(ulcerA), read(ulcerB), read(ulcerA) }, new[] { true, true, true });
+            Assert(ulcerRows.Length == 1 && ulcerRows[0].Items.All(x => x != null) &&
+                ulcerRows[0].Different && ulcerRows[0].Suggestion.Contains("D: 욕창 깊이 추가(1 cm)"),
+                "same ulcer statement aligned; actual missing depth marked for review");
+            var bruises = ShiftComparison.Align(new[] {
+                read("ecchymosis 있음 (부위 : Lt. arm, thigh)."),
+                read("redness 있음 (부위 : Rt. heel). ecchymosis 있음 (부위 : Lt. arm)."),
+                read("ecchymosis 있음 (부위 : Lt. arm).") }, new[] { true, true, true });
+            var bruiseRow = bruises.Single(x => x.Items.Any(y => y != null && y.Text.Contains("ecchymosis")));
+            Assert(bruises.Length == 2 && bruiseRow.Items.All(x => x != null) && bruiseRow.Different &&
+                bruiseRow.Suggestion.Contains("부위 상이") && !bruiseRow.Suggestion.Contains("추가("),
+                "same bruising main statement aligns; different site lists are not copied; redness remains separate");
+            var repeated = ShiftComparison.Align(new[] {
+                read("욕창 있음 (부위 : Lt. heel). 욕창 있음 (부위 : Rt. heel)."),
+                read("욕창 있음 (부위 : Rt. heel, 가로(Cm) : 2 cm). 욕창 있음 (부위 : Lt. heel, 가로(Cm) : 1 cm)."),
+                read("욕창 있음 (부위 : Lt. heel). 욕창 있음 (부위 : Rt. heel).") }, new[] { true, true, true });
+            Assert(repeated.Length == 2 && repeated.All(x => x.Items.All(y => y != null)) &&
+                repeated.All(x => x.Items.All(y => y.Text.Contains("Lt. heel")) ||
+                    x.Items.All(y => y.Text.Contains("Rt. heel"))),
+                "repeated same-main wounds pair by unique site before other variants");
+            var generic = ShiftComparison.Align(new[] {
+                read("처방에 의해 약물 투여함 (상세내용 : 가상A)."),
+                read("처방에 의해 약물 투여함 (상세내용 : 가상B)."),
+                read("처방에 의해 약물 투여함.") }, new[] { true, true, true });
+            Assert(generic.Length == 1 && generic[0].Items.All(x => x != null) && generic[0].Different,
+                "main matching works even for non-device medication statements");
+            Assert(ShiftComparison.MainKey("검사 (가상) 시행함.") != ShiftComparison.MainKey("검사 시행함."),
+                "internal parentheses are not stripped");
             var numeric = ShiftComparison.Align(new[] { read("GCS 3/T/5."), read("GCS 4/T/5."), read("GCS 3/T/5.") },
                 new[] { true, true, true });
             Assert(numeric.Any(x => x.Different) && numeric.All(x => string.IsNullOrEmpty(x.Suggestion)),
