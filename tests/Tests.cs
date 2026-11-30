@@ -390,6 +390,37 @@ namespace HisNursing
                 "main matching works even for non-device medication statements");
             Assert(ShiftComparison.MainKey("검사 (가상) 시행함.") != ShiftComparison.MainKey("검사 시행함."),
                 "internal parentheses are not stripped");
+            var spelling = ShiftComparison.Align(new[] {
+                read("arterial line 유지 중임 (부위 : Lt dorsalis )."),
+                read("arterial line 유지 중임 (부위 : LT.dorslis )."),
+                read("arterial line 유지 중임 (부위 : Lt.dorsal ).") }, new[] { true, true, true }).Single();
+            Assert(!spelling.Different && string.IsNullOrEmpty(spelling.Suggestion),
+                "arterial location spelling aliases do not cause bold or suggestion");
+            Assert(ShiftComparison.Canonical("Lt. dorsalis") == ShiftComparison.Canonical("LT dorsalis") &&
+                ShiftComparison.Canonical("Lt. dorsalis") != ShiftComparison.Canonical("Rt dorsalis"),
+                "laterality retained while punctuation and case ignored");
+            var whole = ShiftComparison.Align(new[] {
+                read("Foley catheter 유지 중임 (Fr : 18 Fr)."), read("Foley catheter 유지 중임."),
+                read("Foley catheter 유지 중임 (Fr : 18 Fr).") }, new[] { true, true, true }).Single();
+            Assert(whole.Different && whole.Suggestion.Contains("D: Foley catheter 유지 중임 (Fr : 18 Fr) 추가 필요"),
+                "whole missing parentheses get the full matching detail suggestion");
+            var wholeConflict = ShiftComparison.Align(new[] {
+                read("Foley catheter 유지 중임 (Fr : 16 Fr)."), read("Foley catheter 유지 중임."),
+                read("Foley catheter 유지 중임 (Fr : 18 Fr).") }, new[] { true, true, true }).Single();
+            Assert(wholeConflict.Suggestion.Contains("상세내용 추가 필요") && wholeConflict.Suggestion.Contains("상이") &&
+                !wholeConflict.Suggestion.Contains("16 Fr") && !wholeConflict.Suggestion.Contains("18 Fr"),
+                "conflicting other shifts are not treated as a factual replacement");
+            var ventWhole = ShiftComparison.Align(new[] {
+                read("Ventilator 유지중임 (mode PC/AC, FiO2 40%)."), read("Ventilator 유지중임."),
+                read("Ventilator 유지중임 (mode PC/AC, FiO2 40%).") }, new[] { true, true, true }).Single();
+            Assert(ventWhole.Suggestion.Contains("D: Vent mode 추가(PC/AC)") && !ventWhole.Suggestion.Contains("FiO2"),
+                "whole missing vent detail retains mode-only rule");
+            Assert(ShiftComparison.Canonical("GCS 3.0") != ShiftComparison.Canonical("GCS 30"),
+                "decimal points are not discarded");
+            var bruisingSpell = ShiftComparison.Align(new[] {
+                read("ecchymosis 있음 (부위 : both arms)."), read("ecchymosis 있음 (부위 : Both arm)."),
+                read("ecchymosis 있음 (부위 : both arm).") }, new[] { true, true, true }).Single();
+            Assert(!bruisingSpell.Different, "unambiguous bilateral plural spelling does not cause bold");
             var numeric = ShiftComparison.Align(new[] { read("GCS 3/T/5."), read("GCS 4/T/5."), read("GCS 3/T/5.") },
                 new[] { true, true, true });
             Assert(numeric.Any(x => x.Different) && numeric.All(x => string.IsNullOrEmpty(x.Suggestion)),

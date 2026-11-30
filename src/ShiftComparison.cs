@@ -41,9 +41,32 @@ namespace HisNursing
             return Prefix.Replace((text ?? "").Trim(), "").Trim();
         }
 
-        private static string Canonical(string text)
+        // Narrow, explicit spelling equivalences, not general fuzzy matching.
+        // Preserve left/right, anatomical distinctions, numbers and original text.
+        private static string CanonicalSite(string value, bool arterial)
         {
-            text = Arterial.Replace(Plain(text), "aline");
+            value = Regex.Replace(value, @"\b(?:cheeck|cheek)\b", "cheek", Opt);
+            value = Regex.Replace(value, @"\b(?:kness|knees)\b", "knee", Opt);
+            value = Regex.Replace(value, @"\bboth\s+arms?\b", "both arm", Opt);
+            if (arterial)
+                value = Regex.Replace(value, @"\b(?:dorslis|dosalis|dorsalis|dorsal)(?:\s+pedis)?\b", "dorsalis", Opt);
+            value = Regex.Replace(value, @"\b(?:right|rt)\.?(?![a-z])", "rt", Opt);
+            value = Regex.Replace(value, @"\b(?:left|lt)\.?(?![a-z])", "lt", Opt);
+            return value;
+        }
+
+        internal static string Canonical(string text)
+        {
+            text = Plain(text).Replace('（', '(').Replace('）', ')').Replace('：', ':').Replace('，', ',');
+            bool arterial = Arterial.IsMatch(text);
+            text = Site.Replace(text, m =>
+            {
+                Group value = m.Groups["v"];
+                return m.Value.Substring(0, value.Index - m.Index) +
+                    CanonicalSite(value.Value, arterial) +
+                    m.Value.Substring(value.Index - m.Index + value.Length);
+            });
+            text = Arterial.Replace(text, "aline");
             text = Central.Replace(text, "cline");
             text = Vent.Replace(text, "ventilator");
             text = Regex.Replace(text, @"항생제\s*(?:를|을)?\s*(?:투여|투약)", "항생제투여", Opt);
@@ -316,30 +339,76 @@ namespace HisNursing
 
         private static string SiteValue(Classification item)
         {
-            var m = Site.Match(Plain(item.Text));
-            if (!m.Success) return "";
-            string value = m.Groups["v"].Value.Trim().TrimEnd('.', '。', ',', ';');
-            if (value.Length == 0 || Uncertain.IsMatch(value) || Regex.IsMatch(value, @"확인함|관찰함|사정함|유지중|유지함|적용함", Opt))
-                return "";
-            return value;
+            foreach (Match m in Site.Matches(Plain(item.Text)))
+            {
+                string value = m.Groups["v"].Value.Trim().TrimEnd('.', '。', ',', ';');
+                if (value.Length != 0 && !Uncertain.IsMatch(value) &&
+                    !Regex.IsMatch(value, @"확인함|관찰함|사정함|유지중|유지함|적용함", Opt))
+                    return value;
+            }
+            return "";
+        }
+
+        private static string SiteKey(Classification item, string value)
+        {
+            return Canonical(CanonicalSite(value, Arterial.IsMatch(item.Text)));
         }
 
         private static bool SameSite(Classification a, Classification b)
         {
             string x = SiteValue(a), y = SiteValue(b);
-            return x.Length != 0 && y.Length != 0 && Canonical(x) == Canonical(y);
+            return x.Length != 0 && y.Length != 0 && SiteKey(a, x) == SiteKey(b, y);
+        }
+
+        private static string DetailSuffix(string text)
+        {
+            string original = Plain(text).TrimEnd('.', '。', '!', '?', ' ', '\t', '\r', '\n');
+            string main = MainText(text);
+            if (main.Length >= original.Length) return "";
+            string suffix = original.Substring(main.Length).Trim();
+            // Empty parentheses do not count as a documented detail.
+            return Regex.IsMatch(suffix, @"[^()\s（）]") ? suffix : "";
+        }
+
+        private static string WholeDetailSuggestion(AlignedRow row, Classification[] present, Classification[][] columns, string subject)
+        {
+            if (present.Length != 3 || subject == "Vent" ||
+                present.Any(x => !SameMain(present[0], x) || x.PatientMovement) ||
+                columns.Any(col => col.Count(x => SameMain(x, present[0])) > 1)) return "";
+            string[] details = row.Items.Select(x => DetailSuffix(x.Text)).ToArray();
+            var missing = Enumerable.Range(0, 3).Where(i => details[i].Length == 0).ToArray();
+            if (missing.Length != 1) return "";
+            int target = missing[0];
+            var peers = Enumerable.Range(0, 3).Where(i => i != target).Select(i => row.Items[i]).ToArray();
+            string shift = new[] { "N", "D", "E" }[target];
+            string main = MainText(row.Items[target].Text);
+            string prompt = shift + ": " + main + " 상세내용 추가 필요";
+            if (present.Any(x => present.Any(y => !Compatible(x, y)))) return prompt + " · 진단/구역 확인";
+            // Do not recommend reusing another shift's dynamic measurements or medication details.
+            if (present.Any(x => x.Category == 2 || x.MedicationAdministration) ||
+                Regex.IsMatch(main, @"(?:NRS|VAS|CPOT|통증\s*점수|활력|혈압|맥박|체온|호흡수|산소포화도|검사결과)", Opt))
+                return prompt + " · 실제 측정/투약 확인";
+            // Other shifts are reference records, not proof of the patient's state.
+            // If the two full details disagree, do not pick one as the answer.
+            if (peers.Any(x => Uncertain.IsMatch(DetailSuffix(x.Text))) || Canonical(peers[0].Text) != Canonical(peers[1].Text))
+                return prompt + " · 다른 근무 기록 상이, 실제 확인";
+            var reference = peers.OrderByDescending(x => Plain(x.Text).Length).First();
+            return shift + ": " + main + " " + DetailSuffix(reference.Text) + " 추가 필요 · 실제 확인";
         }
 
         private static string Suggest(AlignedRow row, bool[] hasNote, Classification[][] columns)
         {
             var present = row.Items.Where(x => x != null).ToArray();
-            if (present.Length < 2 || !row.Different || present.Any(x => Uncertain.IsMatch(x.Text))) return "";
+            if (present.Length < 2 || !row.Different) return "";
             string subject = Subject(present[0]);
+            string fullDetail = WholeDetailSuggestion(row, present, columns, subject);
+            if (fullDetail.Length != 0) return fullDetail;
+            if (present.Any(x => Uncertain.IsMatch(x.Text))) return "";
             if (subject.Length == 0 || present.Any(x => Subject(x) != subject ||
                 (!SameMain(present[0], x) && Core(x) != Core(present[0]))) ||
                 present.Any(x => present.Any(y => !Compatible(x, y)))) return "";
             // Align different sites for review, but never suggest copying another site's details.
-            var sites = present.Select(SiteValue).Where(x => x.Length != 0).Select(Canonical).Distinct().ToArray();
+            var sites = present.Where(x => SiteValue(x).Length != 0).Select(x => SiteKey(x, SiteValue(x))).Distinct().ToArray();
             if (sites.Length > 1) return subject + " 부위 상이: 실제 확인";
             // Multiple same-subject entries in a shift may represent different devices/sites.
             if (columns.Any(col => col.Count(x => SameMain(x, present[0]) ||
@@ -358,7 +427,11 @@ namespace HisNursing
                 if (string.IsNullOrWhiteSpace(field.Value)) continue;
                 var known = present.Select(x => Fields(x)).Where(x => x.ContainsKey(field.Key))
                     .Select(x => x[field.Key]).ToArray();
-                if (known.Any(string.IsNullOrWhiteSpace) || known.Select(Canonical).Distinct().Count() > 1)
+                bool conflicting = field.Key == "부위" ?
+                    present.Where(x => Fields(x).ContainsKey(field.Key))
+                        .Select(x => SiteKey(x, Fields(x)[field.Key])).Distinct().Count() > 1 :
+                    known.Select(Canonical).Distinct().Count() > 1;
+                if (known.Any(string.IsNullOrWhiteSpace) || conflicting)
                 {
                     notes.Add(displaySubject + " " + field.Key + " 상이: 실제 확인");
                     continue;

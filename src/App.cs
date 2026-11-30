@@ -36,7 +36,7 @@ namespace HisNursing
 
         internal MainWindow()
         {
-            Title = "HIS Nursing Extractor 0.2.14";
+            Title = "HIS Nursing Extractor 0.2.15";
             Width = 790;
             Height = 555;
             MinWidth = 590;
