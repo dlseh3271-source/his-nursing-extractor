@@ -178,10 +178,13 @@ namespace HisNursing
                     notes.Select(note => note == null
                         ? new SummaryCell("정규일지 없음", MutedStyle)
                         : new SummaryCell(NoteHeading(note.Note), NoteHeaderStyle)).ToArray());
+                // Normalize display categories once across the three notes, before
+                // per-category alignment. Classification detail remains unchanged.
+                var display = ShiftComparison.ReconcileCategories(notes.Select(note => note == null ?
+                    new Classification[0] : note.Classifications).ToArray());
                 foreach (int category in Classifier.ReportCategories)
                 {
-                    var columns = notes.Select(note => note == null ? new Classification[0] :
-                        note.Classifications.Where(x => x.Category == category).ToArray()).ToArray();
+                    var columns = display.Select(col => col.Where(x => x.Category == category).ToArray()).ToArray();
                     var aligned = ShiftComparison.Align(columns, notes.Select(note => note != null).ToArray());
                     if (aligned.Length == 0)
                     {

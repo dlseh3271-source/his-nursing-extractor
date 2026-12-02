@@ -75,9 +75,18 @@ namespace HisNursing
             return Regex.Replace(text.Trim().TrimEnd('.', '。'), @"\s+", "").ToLowerInvariant();
         }
 
-        private static string MainText(string text)
+        internal static string MainText(string text)
         {
             string main = Plain(text).TrimEnd('.', '。', '!', '?', ' ', '\t', '\r', '\n');
+            // Completed Korean action followed by detail: the key ends before the
+            // first detail group, even when quoted/free text follows its closing parenthesis.
+            int first = main.IndexOfAny(new[] { '(', '（' });
+            if (first > 0)
+            {
+                string prefix = main.Substring(0, first).TrimEnd();
+                if (Regex.IsMatch(prefix, @"(?:함|임|됨|있음|없음|줌|못함|보임|생김|옴|보냄|[:：])$", Opt))
+                    return prefix.TrimEnd(' ', ':', '：', '.', '。');
+            }
             // Strip whole trailing detail groups, including nested unit labels such as (cm).
             while (main.Length != 0 && (main[main.Length - 1] == ')' || main[main.Length - 1] == '）'))
             {
@@ -97,7 +106,7 @@ namespace HisNursing
                 if (remaining.Length == 0) break;
                 main = remaining;
             }
-            return main;
+            return main.TrimEnd(' ', ':', '：');
         }
 
         internal static string MainKey(string text)
@@ -264,6 +273,52 @@ namespace HisNursing
                         Subject(x) == Subject(item) && Core(x) == Core(item)));
         }
 
+        internal static Classification[][] ReconcileCategories(Classification[][] columns)
+        {
+            var result = columns.Select(col => new List<Classification>(col)).ToArray();
+            var groups = columns.SelectMany((col, shift) => col.Select(item => new { Item = item, Shift = shift }))
+                .Where(x => !x.Item.PatientMovement && MainKey(x.Item.Text).Length != 0)
+                .GroupBy(x => MainKey(x.Item.Text));
+            foreach (var group in groups)
+            {
+                var all = group.ToArray();
+                int[] categories = all.Select(x => x.Item.Category).Distinct().ToArray();
+                if (categories.Length < 2 || all.Select(x => x.Shift).Distinct().Count() < 2) continue;
+                // Explicitly distinct pain/non-pain medication contexts must stay separate.
+                if (categories.Contains(1) && all.Any(x => Classifier.IsContextSensitiveMedication(x.Item.Text))) continue;
+                int chosen = all.GroupBy(x => x.Item.Category)
+                    .OrderByDescending(g => g.Select(x => x.Shift).Distinct().Count())
+                    .ThenBy(g => g.Key == Classifier.OtherCategory ? 1 : 0)
+                    .ThenBy(g => g.Key).First().Key;
+                // Pain-specific statements with a documented acute context belong in
+                // the pain display row, but the classification detail retains the source context.
+                if (categories.Contains(1) && all.Any(x => Classifier.IsPainSpecific(x.Item.Text))) chosen = 1;
+                for (int shift = 0; shift < 3; shift++)
+                {
+                    var entries = all.Where(x => x.Shift == shift).Select(x => x.Item).ToArray();
+                    if (entries.Length == 0) continue;
+                    // A statement emitted in two categories is a duplicate display,
+                    // not a second chart. Preserve repeated occurrences within a category.
+                    var merged = new List<Classification>();
+                    foreach (var equal in entries.GroupBy(x => new { x.Text, x.Diagnosis, x.Section }))
+                    {
+                        var source = equal.GroupBy(x => x.Category).OrderByDescending(g => g.Count())
+                            .ThenBy(g => g.Key == chosen ? 0 : 1).First();
+                        foreach (var item in source)
+                            merged.Add(new Classification { Category = chosen, Text = item.Text,
+                                Diagnosis = item.Diagnosis, Section = item.Section, State = item.State,
+                                Review = item.Review || item.Category != chosen,
+                                MedicationAdministration = item.MedicationAdministration,
+                                PatientMovement = item.PatientMovement });
+                    }
+                    int at = result[shift].IndexOf(entries[0]);
+                    foreach (var item in entries) result[shift].Remove(item);
+                    result[shift].InsertRange(Math.Max(0, at), merged);
+                }
+            }
+            return result.Select(col => col.ToArray()).ToArray();
+        }
+
         internal static AlignedRow[] Align(Classification[][] columns, bool[] hasNote)
         {
             var rows = new List<AlignedRow>();
@@ -290,6 +345,7 @@ namespace HisNursing
             // Never collapse two statements from the same shift.
             while (MergeOne(rows, (a, b) => SameMain(a, b) && SameSite(a, b))) { }
             while (MergeOne(rows, SameMain)) { }
+            MergeRemainingMain(rows);
             while (MergeOne(rows, (a, b) => SameMain(a, b) ||
                 (Compatible(a, b) && Subject(a).Length != 0 && Subject(a) == Subject(b) && Core(a) == Core(b)))) { }
             foreach (var row in rows)
@@ -300,6 +356,24 @@ namespace HisNursing
                 row.Suggestion = Suggest(row, hasNote, columns);
             }
             return rows.OrderByDescending(row => row.Items.Any(x => x != null && x.MedicationAdministration)).ToArray();
+        }
+
+        private static void MergeRemainingMain(List<AlignedRow> rows)
+        {
+            // Exact matches and unique sites have already been paired. For the
+            // remaining repeated main keys, pair by stable source order, never
+            // deleting a statement or pairing two from the same shift.
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                for (int j = i + 1; j < rows.Count; j++)
+                {
+                    var other = rows[j];
+                    if (!CanMerge(row, other, SameMain)) continue;
+                    for (int k = 0; k < 3; k++) if (row.Items[k] == null) row.Items[k] = other.Items[k];
+                    rows.RemoveAt(j--);
+                }
+            }
         }
 
         private static bool SlotsOverlap(AlignedRow a, AlignedRow b)

@@ -44,7 +44,27 @@ namespace HisNursing
         private static readonly Regex Diagnosis = new Regex(@"^\s*[\[<(\x3008]*\s*(?:간호\s*진단(?:명)?|진단(?:명)?)\s*(?:(?:[:：\]>)\x3009]\s*)+|$)(.*)$");
         private static readonly Regex Assessment = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*)?사정\s*(?:[:：\]>)]\s*|$)");
         private static readonly Regex Intervention = new Regex(@"^\s*[\[<(]*\s*(?:간호\s*(?:행위|중재|수행|계획|교육|평가|목표)|중재)\s*(?:[:：\]>)]\s*|$)");
-        private static readonly Regex SentenceBoundary = new Regex(@"[\r\n]+|(?<=[.!?。])(?<!\bLt\.)(?<!\bRt\.)(?<!\bNo\.)(?<!\bDr\.)\s+(?!\d)|(?<![\s\[<])(?=[ \t]*[\[<]?[ \t]*간호\s*(?:진단(?:명)?|사정|행위|중재|수행|계획|교육|평가|목표)\s*[:：\]>])", Options);
+        private static readonly Regex SentenceBoundary = new Regex(@"[\r\n]+|(?<=[.!?。])(?<!\bLt\.)(?<!\bRt\.)(?<!\bNo\.)(?<!\bDr\.)\s+|(?<![\s\[<])(?=[ \t]*[\[<]?[ \t]*간호\s*(?:진단(?:명)?|사정|행위|중재|수행|계획|교육|평가|목표)\s*[:：\]>])", Options);
+        internal static IEnumerable<string> SplitStatements(string body)
+        {
+            body = body ?? "";
+            int depth = 0, start = 0, scanned = 0;
+            foreach (Match boundary in SentenceBoundary.Matches(body))
+            {
+                for (; scanned < boundary.Index; scanned++)
+                {
+                    char ch = body[scanned];
+                    if (ch == '(' || ch == '（') depth++;
+                    else if ((ch == ')' || ch == '）') && depth > 0) depth--;
+                }
+                if (depth != 0) continue;
+                if (boundary.Index > start) yield return body.Substring(start, boundary.Index - start);
+                start = boundary.Index + boundary.Length;
+                scanned = start;
+            }
+            if (start < body.Length) yield return body.Substring(start);
+        }
+
         private const string FallRiskLabel = @"낙상\s*(?:의\s*)?위험(?:성)?";
         private static readonly Regex FallRisk = new Regex(FallRiskLabel);
         private static readonly Regex BareFallRiskDiagnosis = new Regex(@"^[\s\[<(•·-]*" + FallRiskLabel + @"[\s\]>)。.]*$");
@@ -131,7 +151,7 @@ namespace HisNursing
         {
             bool inDiagnosis = false;
             bool sawSection = false;
-            foreach (string source in SentenceBoundary.Split(body ?? ""))
+            foreach (string source in SplitStatements(body))
             {
                 string text = source.Trim();
                 if (text.Length == 0) continue;
@@ -192,7 +212,7 @@ namespace HisNursing
             bool found = false;
             int section = 0; // 0 flattened/unknown, 1 intervention, 2 other explicit section
             bool pendingHeading = false;
-            foreach (string source in SentenceBoundary.Split(body ?? ""))
+            foreach (string source in SplitStatements(body))
             {
                 string trimmed = source.Trim();
                 if (trimmed.Length == 0) continue;
@@ -269,6 +289,35 @@ namespace HisNursing
         private static readonly Regex PressureSiteCheck = new Regex(@"^\s*욕창\s*(?:부위|위치)(?:를|을)?\s*(?:확인|사정|관찰)\s*함(?:\s*[.。]|\s*\(|\s*$)", Options);
         private static readonly Regex AcuteDiagnosisTitle = new Regex(@"^(?:(?:.{1,120}관련된\s*)?급성\s*통증)$", Options);
 
+        private static readonly Regex PainSpecificMain = new Regex(
+            @"(?:급성\s*통증|통증\s*(?:이|을|의)?\s*(?:있음|없음|양상|사정|평가|완화|조절|호소|점수|강도|재평가|부위|확인|인정|관찰)|진통제|(?<![a-z])(?:NRS|VAS|CPOT|analgesic[s]?)(?![a-z])|안위\s*(?:를)?\s*제공)", Options);
+        internal static bool IsPainSpecific(string text)
+        {
+            string main = ShiftComparison.MainText(text);
+            return PainSpecificMain.IsMatch(main) || PainEvidence.IsMatch(main);
+        }
+
+        private static readonly Regex GenericPainMedication = new Regex(
+            @"처방에\s*의해\s*(?:약물|약제)(?:을|를)?\s*(?:투여|투약)", Options);
+        internal static bool IsContextSensitiveMedication(string text)
+        {
+            return GenericPainMedication.IsMatch(ShiftComparison.MainText(text));
+        }
+
+        private static bool NextDiagnosisIsPain(string[] statements, int index)
+        {
+            for (int i = index + 1; i < statements.Length; i++)
+            {
+                string text = statements[i].Trim();
+                var heading = Diagnosis.Match(text);
+                string label = (heading.Success ? heading.Groups[1].Value : text).Trim().Trim('[', ']', '<', '>', '(', ')', '.', '。', ' ');
+                if (heading.Success && label.Length == 0) continue;
+                if (AcuteDiagnosisTitle.IsMatch(label)) return true;
+                if (heading.Success || IsBareDiagnosisTitle(text)) return false;
+            }
+            return false;
+        }
+
         private static IEnumerable<Classification> ClassifyStatements(string body)
         {
             string diagnosis = "";
@@ -276,9 +325,11 @@ namespace HisNursing
             int position = 0, lastPca = -10, lastAcute = -10;
             bool catheterContext = false;
             bool pendingHeading = false;
-            foreach (var source in SentenceBoundary.Split(body ?? ""))
+            string[] statements = SplitStatements(body).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+            bool precedingPainAssessment = false;
+            for (int statementIndex = 0; statementIndex < statements.Length; statementIndex++)
             {
-                if (string.IsNullOrWhiteSpace(source)) continue;
+                string source = statements[statementIndex];
                 position++;
                 string text = source;
                 string trimmed = text.Trim();
@@ -294,6 +345,7 @@ namespace HisNursing
                     lastPca = -10;
                     lastAcute = AcuteDiagnosisTitle.IsMatch(diagnosis) ? position : -10;
                     catheterContext = false;
+                    precedingPainAssessment = false;
                     if (pendingHeading) continue;
                 }
                 var assessment = Assessment.Match(trimmed);
@@ -306,6 +358,12 @@ namespace HisNursing
                     intervention.Success ? trimmed.Substring(intervention.Length) :
                     heading.Success ? heading.Groups[1].Value : trimmed;
                 if (content.Length == 0) continue;
+                string main = ShiftComparison.MainText(content);
+                bool painSpecific = IsPainSpecific(main);
+                bool nextPain = !isHeading && section != 2 && section != 3 &&
+                    (painSpecific || (precedingPainAssessment && IsContextSensitiveMedication(main))) &&
+                    NextDiagnosisIsPain(statements, statementIndex);
+                if (!isHeading) precedingPainAssessment = painSpecific && nextPain;
                 // Filter before both category and Other emission; retain heading context above.
                 if (IsRoutineExcluded(content) || IsTransfusionChart(text)) continue;
                 // Patient transfers are events, not part of a preceding pain diagnosis.
@@ -317,7 +375,7 @@ namespace HisNursing
                 }
                 var matches = new List<int>();
                 for (int i = 0; i < Rules.Length; i++)
-                    if (i != 8 && Rules[i].IsMatch(text)) matches.Add(i);
+                    if (i != 8 && Rules[i].IsMatch(main)) matches.Add(i);
                 if (catheterContext && matches.Count == 0 && CatheterDetail.IsMatch(content)) matches.Add(9);
                 if (content.Length != 0) catheterContext = matches.Contains(9);
                 if (!heading.Success && Rules[6].IsMatch(diagnosis) && RenalContext.IsMatch(text) && !matches.Contains(6))
@@ -339,8 +397,12 @@ namespace HisNursing
                 bool review = matches.Count + (skin.Length == 0 ? 0 : 1) > 1;
                 // Keep device-specific findings in their original category; pain medication
                 // and pain interventions belong to the dedicated pain section.
-                bool pain = AcuteDiagnosisTitle.IsMatch(diagnosis) && section != 3 &&
-                    (PainEvidence.IsMatch(content) || medication || (matches.Count == 0 && skin.Length == 0));
+                bool acute = AcuteDiagnosisTitle.IsMatch(diagnosis);
+                bool pain = (acute || nextPain) && section != 3 &&
+                    (painSpecific || (medication && matches.Count == 0 && skin.Length == 0) ||
+                        (section == 2 && matches.Count == 0 && skin.Length == 0 &&
+                            !Rules[8].IsMatch(main) && !Regex.IsMatch(main, @"Levin|금식|oozing|경관영양|장음|기도흡인", Options)));
+                if (painSpecific && (acute || nextPain)) matches.Remove(2);
                 if (pain)
                     yield return new Classification { Category = PainCategory, Text = text, Diagnosis = diagnosis, Section = section, State = "", MedicationAdministration = medication };
                 else if (medication)
@@ -364,13 +426,24 @@ namespace HisNursing
             }
         }
 
+        private static bool OutsideDetails(string text, int index)
+        {
+            int depth = 0;
+            for (int i = 0; i < index; i++)
+            {
+                if (text[i] == '(' || text[i] == '（') depth++;
+                else if ((text[i] == ')' || text[i] == '）') && depth > 0) depth--;
+            }
+            return depth == 0;
+        }
+
         private static IEnumerable<string> ObservedSkin(string text, bool isAssessment)
         {
-            MatchCollection findings = Rules[8].Matches(text);
-            for (int i = 0; i < findings.Count; i++)
+            var findings = Rules[8].Matches(text).Cast<Match>().Where(m => OutsideDetails(text, m.Index)).ToArray();
+            for (int i = 0; i < findings.Length; i++)
             {
                 int start = i == 0 ? 0 : findings[i].Index;
-                int end = i + 1 == findings.Count ? text.Length : findings[i + 1].Index;
+                int end = i + 1 == findings.Length ? text.Length : findings[i + 1].Index;
                 string fragment = text.Substring(start, end - start).Trim(' ', '\t', ',', ';', '·');
                 if (SkinAbsent.IsMatch(fragment) || SkinPrevention.IsMatch(fragment)) continue;
                 if (SkinPresent.IsMatch(fragment) || (!SkinCare.IsMatch(fragment) && (isAssessment || SkinLocation.IsMatch(fragment))))

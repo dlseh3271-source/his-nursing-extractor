@@ -422,6 +422,41 @@ namespace HisNursing
                 read("ecchymosis 있음 (부위 : both arms)."), read("ecchymosis 있음 (부위 : Both arm)."),
                 read("ecchymosis 있음 (부위 : both arm).") }, new[] { true, true, true }).Single();
             Assert(!bruisingSpell.Different, "unambiguous bilateral plural spelling does not cause bold");
+            // Synthetic regression cases for the structural failures found in XLSX review.
+            var parsed = Classifier.SplitStatements("산소 흡입 중임 (경로 : 가상 cath. ). 기도흡인위험. 30도로 머리 올려줌. nebulizer 적용함 (약명 : 가상A. 가상B ).").ToArray();
+            Assert(parsed.Length == 4 && parsed[0].EndsWith("cath. ).") && parsed[1] == "기도흡인위험." &&
+                parsed[2] == "30도로 머리 올려줌." && parsed[3].EndsWith("가상A. 가상B )."),
+                "parenthetical periods stay inside the statement, numeric next sentence splits");
+            Assert(ShiftComparison.MainKey("통증 있음 (강도(점) : 2 점).") ==
+                ShiftComparison.MainKey("통증 있음 (강도(점) : 3 점)\"가상 호소\".") &&
+                ShiftComparison.MainKey("중심정맥관 유지 중임 (종류 : 가상A).") ==
+                ShiftComparison.MainKey("중심정맥관 유지 중임 (종류 : 가상B) 가상 설명."),
+                "trailing narrative after details does not alter main key");
+            Assert(ShiftComparison.MainKey("의식수준 : (eye(GCS) : 4).") ==
+                ShiftComparison.MainKey("의식수준 (eye(GCS) : 3)."), "main colon does not split rows");
+            var routed = read("급성통증. Levin tube 유지 중임. 기도흡인위험. 30도로 머리 올려줌. 금식 중임. 욕창 없음.");
+            Assert(!routed.Any(x => x.Category == 1 && (x.Text.Contains("Levin") || x.Text.Contains("금식") ||
+                x.Text.Contains("욕창") || x.Text.Contains("머리"))), "unrelated flattened observations do not leak into pain");
+            var painBefore = read("조직관류저하:뇌. 통증 평가 불가능함 (상세내용 : GCS 4/T/5). 처방에 의해 약물 투여함 (약명 : 가상A). 급성통증. 진통제의 효과를 확인함. 낙상위험.");
+            Assert(painBefore.Any(x => x.Category == 1 && x.Text.Contains("통증 평가")) &&
+                painBefore.Any(x => x.Category == 1 && x.Text.Contains("약물 투여함")) &&
+                !painBefore.Any(x => x.Category == 2 && x.Text.Contains("통증 평가")),
+                "pain assessment preceding its diagnosis stays in pain, detail GCS does not route it to neuro");
+            var oxy = read("산소 흡입 중임 (경로 : E-tube).");
+            Assert(oxy.Length == 1 && oxy[0].Category == 3, "detail-only airway word does not duplicate oxygen category");
+            var display = ShiftComparison.ReconcileCategories(new[] {
+                new[] { new Classification { Category = 2, Text = "통증 평가 불가능함 (상세내용 : GCS 3/T/5)." } },
+                new[] { new Classification { Category = Classifier.OtherCategory, Text = "통증 평가 불가능함 (상세내용 : 가상)." } },
+                new[] { new Classification { Category = 1, Text = "통증 평가 불가능함." } } });
+            Assert(display.SelectMany(x => x).All(x => x.Category == 1) &&
+                ShiftComparison.Align(display, new[] { true, true, true }).Single().Items.All(x => x != null),
+                "same main is reconciled across display categories");
+            var repeats = ShiftComparison.Align(new[] {
+                read("ecchymosis 있음 (부위 : 가상A). ecchymosis 있음 (부위 : 가상B)."),
+                read("ecchymosis 있음 (부위 : 가상C). ecchymosis 있음 (부위 : 가상D)."),
+                read("ecchymosis 있음 (부위 : 가상E). ecchymosis 있음 (부위 : 가상F).") }, new[] { true, true, true });
+            Assert(repeats.Length == 2 && repeats.All(x => x.Items.All(y => y != null)),
+                "repeated main rows use stable matching without dropping occurrences");
             var numeric = ShiftComparison.Align(new[] { read("GCS 3/T/5."), read("GCS 4/T/5."), read("GCS 3/T/5.") },
                 new[] { true, true, true });
             Assert(numeric.Any(x => x.Different) && numeric.All(x => string.IsNullOrEmpty(x.Suggestion)),
